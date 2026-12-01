@@ -1,0 +1,135 @@
+{
+  // Debug configurations for CodeLLDB (vadimcn.vscode-lldb).
+  // Each one builds the needed crate through cargo before starting.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "GTK interface",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--package=haul-gtk", "--bin=haul-gtk"],
+        "filter": { "name": "haul-gtk", "kind": "bin" }
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "env": { "RUST_LOG": "haul=debug,haul_core=debug,haul_gtk=debug" }
+    },
+    {
+      "name": "GTK interface: Updates page",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--package=haul-gtk", "--bin=haul-gtk"],
+        "filter": { "name": "haul-gtk", "kind": "bin" }
+      },
+      "args": ["--page", "updates"],
+      "cwd": "${workspaceFolder}",
+      "env": { "RUST_LOG": "haul_core=debug" }
+    },
+    {
+      "name": "Qt interface",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--package=haul-qt", "--bin=haul-qt"],
+        "filter": { "name": "haul-qt", "kind": "bin" }
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_LOG": "haul_core=debug",
+        "QT_LOGGING_RULES": "qml.debug=true"
+      }
+    },
+    {
+      "name": "Launcher (picks GTK or Qt)",
+      "type": "lldb",
+      "request": "launch",
+      "preLaunchTask": "cargo build (workspace)",
+      "program": "${workspaceFolder}/target/debug/haul",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "env": { "RUST_LOG": "haul_core=debug" }
+    },
+    {
+      "name": "Tray",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--package=haul-tray", "--bin=haul-tray"],
+        "filter": { "name": "haul-tray", "kind": "bin" }
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "env": { "RUST_LOG": "haul_tray=debug,haul_core=debug" }
+    },
+    {
+      "name": "CLI: search",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--package=haul", "--bin=haul"],
+        "filter": { "name": "haul", "kind": "bin" }
+      },
+      "args": ["search", "${input:searchQuery}"],
+      "cwd": "${workspaceFolder}",
+      "env": { "RUST_LOG": "haul_core=debug" }
+    },
+    {
+      "name": "CLI: check for updates",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--package=haul", "--bin=haul"],
+        "filter": { "name": "haul", "kind": "bin" }
+      },
+      "args": ["check"],
+      "cwd": "${workspaceFolder}",
+      "env": { "RUST_LOG": "haul_core=debug" }
+    },
+    {
+      "name": "CLI: package info",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--package=haul", "--bin=haul"],
+        "filter": { "name": "haul", "kind": "bin" }
+      },
+      "args": ["info", "${input:source}", "${input:packageId}"],
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "haul-core unit tests",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["test", "--no-run", "--lib", "--package=haul-core"],
+        "filter": { "name": "haul_core", "kind": "lib" }
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "searchQuery",
+      "type": "promptString",
+      "description": "Search for",
+      "default": "firefox"
+    },
+    {
+      "id": "source",
+      "type": "pickString",
+      "description": "Package source",
+      "options": ["native", "aur", "flatpak", "appimage"],
+      "default": "native"
+    },
+    {
+      "id": "packageId",
+      "type": "promptString",
+      "description": "Package id (pacman name, Flatpak app id, ...)",
+      "default": "gimp"
+    }
+  ]
+}
