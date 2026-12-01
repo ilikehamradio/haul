@@ -73,6 +73,109 @@ fn group(page: &adw::PreferencesPage, title: &str, desc: &str) -> adw::Preferenc
     g
 }
 
+/// Split user input ("linux-zen, nvidia-*  mesa") into new, unique entries.
+fn parse_patterns(input: &str, existing: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in input.split(|c: char| c.is_whitespace() || c == ',') {
+        let p = p.trim();
+        if !p.is_empty() && !existing.iter().any(|e| e == p) && !out.iter().any(|e| e == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+/// Editable list of reboot-trigger packages: a scrollable boxed list with a
+/// remove button per row, an entry row to add, and a reset button.
+fn reboot_package_list(g: &adw::PreferencesGroup, cfg: &Cfg) {
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.add_css_class("boxed-list");
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scroller.set_max_content_height(336);
+    scroller.set_propagate_natural_height(true);
+    scroller.set_overflow(gtk::Overflow::Hidden);
+    scroller.add_css_class("reboot-scroller");
+    scroller.set_child(Some(&list));
+    g.add(&scroller);
+
+    let add = adw::EntryRow::new();
+    add.set_title("Add Package or Pattern");
+    add.set_show_apply_button(true);
+    let add_list = gtk::ListBox::new();
+    add_list.add_css_class("boxed-list");
+    add_list.set_selection_mode(gtk::SelectionMode::None);
+    add_list.set_margin_top(12);
+    add_list.append(&add);
+    g.add(&add_list);
+
+    let reset = gtk::Button::with_label("Reset");
+    reset.add_css_class("flat");
+    reset.set_valign(gtk::Align::Center);
+    reset.set_tooltip_text(Some("Restore the default list"));
+    g.set_header_suffix(Some(&reset));
+
+    // The row's remove button re-renders the list, hence the shared slot.
+    type Render = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let render: Render = Rc::new(RefCell::new(None));
+    let r: Rc<dyn Fn()> = {
+        let (list, cfg, render, scroller) = (list.clone(), cfg.clone(), render.clone(), scroller.clone());
+        Rc::new(move || {
+            list.remove_all();
+            let items = cfg.borrow().updates.reboot_packages.clone();
+            // Show up to six rows, then scroll (rows are ~56px tall).
+            scroller.set_min_content_height((items.len().max(1) as i32 * 56).min(336));
+            if items.is_empty() {
+                let row = adw::ActionRow::new();
+                row.set_title("No packages — restarts are never recommended");
+                row.add_css_class("dim-label");
+                list.append(&row);
+            }
+            for (i, pat) in items.iter().enumerate() {
+                let row = adw::ActionRow::new();
+                row.set_use_markup(false);
+                row.set_title(pat);
+                let del = gtk::Button::from_icon_name("user-trash-symbolic");
+                del.add_css_class("flat");
+                del.set_valign(gtk::Align::Center);
+                del.set_tooltip_text(Some("Remove"));
+                let (cfg, render) = (cfg.clone(), render.clone());
+                del.connect_clicked(move |_| {
+                    cfg.borrow_mut().updates.reboot_packages.remove(i);
+                    if let Some(f) = render.borrow().clone() {
+                        f();
+                    }
+                });
+                row.add_suffix(&del);
+                list.append(&row);
+            }
+        })
+    };
+    *render.borrow_mut() = Some(r.clone());
+    r();
+
+    {
+        let (cfg, r) = (cfg.clone(), r.clone());
+        add.connect_apply(move |e| {
+            let new = parse_patterns(&e.text(), &cfg.borrow().updates.reboot_packages);
+            if !new.is_empty() {
+                cfg.borrow_mut().updates.reboot_packages.extend(new);
+                r();
+            }
+            e.set_text("");
+        });
+    }
+    {
+        let (cfg, r) = (cfg.clone(), r.clone());
+        reset.connect_clicked(move |_| {
+            cfg.borrow_mut().updates.reboot_packages =
+                haul_core::reboot::DEFAULT_REBOOT_PACKAGES.iter().map(|s| s.to_string()).collect();
+            r();
+        });
+    }
+}
+
 pub fn apply_color_scheme(c: ColorScheme) {
     adw::StyleManager::default().set_color_scheme(match c {
         ColorScheme::System => adw::ColorScheme::Default,
@@ -90,6 +193,7 @@ pub fn show(app: &Rc<App>) {
     // ------------------------------------------------------------ General
     let p = adw::PreferencesPage::new();
     p.set_title("General");
+    p.set_name(Some("general"));
     p.set_icon_name(Some("preferences-system-symbolic"));
     let g = group(&p, "Appearance", "");
     combo(&g, &cfg, "Interface Toolkit", "Which front-end “haul” starts. Takes effect the next time Haul starts.",
@@ -116,6 +220,7 @@ pub fn show(app: &Rc<App>) {
     // ------------------------------------------------------------ Updates
     let p = adw::PreferencesPage::new();
     p.set_title("Updates");
+    p.set_name(Some("updates"));
     p.set_icon_name(Some("software-update-available-symbolic"));
     let g = group(&p, "Automatic Checks", "Performed by the tray icon in the background");
     switch(&g, &cfg, "Check for Updates Automatically", "", |c| c.updates.check_automatically, |c, v| c.updates.check_automatically = v);
@@ -137,9 +242,8 @@ pub fn show(app: &Rc<App>) {
         |c| c.updates.notify_only_on_change, |c, v| c.updates.notify_only_on_change = v);
     switch(&g, &cfg, "Tell Me When a Restart Is Recommended", "After kernel, init, driver or C library updates",
         |c| c.updates.reboot_notifications, |c, v| c.updates.reboot_notifications = v);
-    let g = group(&p, "Restart Detection", "Packages whose update means a restart is recommended. Separate with spaces; * matches anything.");
-    entry(&g, &cfg, "Packages", |c| c.updates.reboot_packages.join(" "),
-        |c, v| c.updates.reboot_packages = v.split_whitespace().map(String::from).collect());
+    let g = group(&p, "Restart Detection", "Updating any of these packages makes Haul recommend a restart. * matches any characters, e.g. linux-*.");
+    reboot_package_list(&g, &cfg);
     if family == Family::Suse {
         let g = group(&p, "openSUSE", "");
         switch(&g, &cfg, "Use Distribution Upgrade (zypper dup)", "Recommended on Tumbleweed",
@@ -154,6 +258,7 @@ pub fn show(app: &Rc<App>) {
     // ------------------------------------------------------------ Sources
     let p = adw::PreferencesPage::new();
     p.set_title("Sources");
+    p.set_name(Some("sources"));
     p.set_icon_name(Some("system-software-install-symbolic"));
     let g = group(&p, &format!("System Packages ({})", app.engine.distro.native_tool()), &app.engine.distro.pretty_name);
     if family == Family::Arch {
@@ -241,6 +346,7 @@ pub fn show(app: &Rc<App>) {
     // -------------------------------------------------------- Maintenance
     let p = adw::PreferencesPage::new();
     p.set_title("Maintenance");
+    p.set_name(Some("maintenance"));
     p.set_icon_name(Some("applications-system-symbolic"));
     let g = group(&p, "Clean Up", "");
     let action_row = |title: &str, sub: &str, label: &str| {
@@ -293,5 +399,9 @@ pub fn show(app: &Rc<App>) {
         }
         app2.changed();
     });
+    // Snapshot mode: open a given page (HAUL_SNAPSHOT_PAGE=settings:updates).
+    if let Some(page) = std::env::var("HAUL_SNAPSHOT_PAGE").ok().and_then(|p| p.strip_prefix("settings:").map(String::from)) {
+        dialog.set_visible_page_name(&page);
+    }
     dialog.present(Some(&app.window));
 }

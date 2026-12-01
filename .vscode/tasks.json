@@ -82,7 +82,7 @@
     {
       "label": "Install to /usr (sudo)",
       "type": "shell",
-      "command": "cargo build --release --workspace && sudo scripts/install.sh",
+      "command": "scripts/install.sh",
       "problemMatcher": ["$rustc"],
       "presentation": { "focus": true }
     },

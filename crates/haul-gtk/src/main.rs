@@ -231,7 +231,11 @@ fn build_ui(gapp: &adw::Application) -> Rc<Ui> {
 fn snapshot_for_debugging(app: &Rc<App>, explore: &Rc<explore::Explore>) {
     let Ok(path) = std::env::var("HAUL_SNAPSHOT") else { return };
     if let Ok(p) = std::env::var("HAUL_SNAPSHOT_PAGE") {
-        app.stack.set_visible_child_name(&p);
+        if p.starts_with("settings") {
+            settings::show(app);
+        } else {
+            app.stack.set_visible_child_name(&p);
+        }
     }
     if let Ok(title) = std::env::var("HAUL_SNAPSHOT_JOB") {
         app.run_job(&title, app::Job::Demo, || {});
