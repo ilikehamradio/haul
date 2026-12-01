@@ -110,11 +110,38 @@ jobs:
           name: haul-rpm
           path: dist/*.rpm
 
+  # Arch/Artix package from packaging/arch/PKGBUILD (makepkg must not run as root).
+  arch:
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rust clang \
+            gtk4 libadwaita qt6-base qt6-declarative kirigami polkit fakeroot squashfs-tools dbus
+      - uses: actions/checkout@v4
+      - name: Build package
+        shell: bash
+        run: |
+          # pkgver may not contain '-' or '+'.
+          ver="${BASE_VERSION}.r${GITHUB_RUN_NUMBER}.g${GITHUB_SHA::7}"
+          sed -i "s/^pkgver=.*/pkgver=${ver}/" packaging/arch/PKGBUILD
+          useradd -m builder
+          mkdir -p dist
+          chown -R builder: "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cd packaging/arch
+          sudo -u builder env PKGDEST="$GITHUB_WORKSPACE/dist" makepkg -f --noconfirm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haul-arch
+          path: dist/*.pkg.tar.zst
+
   # Rolling "continuous" pre-release from master. The AppImage's embedded
   # update information points here, so zsync updates always find the newest build.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    needs: [ubuntu, deb-qt, rpm]
+    needs: [ubuntu, deb-qt, rpm, arch]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -139,4 +166,5 @@ jobs:
           - **haul_*.deb**: Ubuntu 24.04+, Linux Mint 22+, Debian 13+ (GTK interface, tray, CLI)
           - **haul-qt_*.deb**: optional Qt/Kirigami interface (Debian 13+, Ubuntu 25.04+)
           - **haul-*.rpm**: Fedora (GTK and Qt interfaces)
+          - **haul-*.pkg.tar.zst**: Arch Linux / Artix (GTK and Qt interfaces; install with pacman -U)
           - **Haul-x86_64.AppImage**: most distributions; updates through zsync (AppImageUpdate / Gear Lever)"

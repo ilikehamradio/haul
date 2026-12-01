@@ -14,7 +14,7 @@ optdepends=(
     'qqc2-desktop-style: native look for the Qt interface on Plasma'
     'pacman-contrib: smarter package cache cleaning (paccache)'
 )
-options=('!lto')
+options=('!lto' '!debug')
 
 _srcdir="$(realpath "$startdir/../..")"
 
