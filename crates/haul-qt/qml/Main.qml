@@ -11,6 +11,7 @@ Kirigami.ApplicationWindow {
     property string startPage: ""
     property string startDetails: ""
     property string startJob: ""
+    property string startCategory: ""
     property string startSearch: ""
     readonly property Backend backend: Backend {}
     property var env: JSON.parse(backend.environment())
@@ -24,6 +25,7 @@ Kirigami.ApplicationWindow {
     minimumHeight: Kirigami.Units.gridUnit * 20
 
     pageStack.columnView.columnResizeMode: Kirigami.ColumnView.SingleColumn
+    // Pages show a breadcrumb trail in their title (see Breadcrumbs.qml).
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.ToolBar
     pageStack.globalToolBar.showNavigationButtons: Kirigami.ApplicationHeaderStyle.ShowBackButton
 
@@ -38,8 +40,12 @@ Kirigami.ApplicationWindow {
         status = JSON.parse(backend.status())
         env = JSON.parse(backend.environment())
     }
+    function closeLayers() {
+        if (pageStack.layers.depth > 1) pageStack.layers.pop(pageStack.layers.get(0))
+    }
     function showSection(name) {
         currentSection = name
+        closeLayers()
         pageStack.clear()
         if (name === "explore") pageStack.push(explorePage)
         else if (name === "installed") pageStack.push(installedPage)
@@ -47,14 +53,17 @@ Kirigami.ApplicationWindow {
         else if (name === "settings") pageStack.push(settingsPage)
     }
     function openDetails(source, id) {
-        pageStack.push(detailsPage, { pkgSource: source, pkgId: id })
+        // Drill-down pages open as layers over the current section: proper
+        // back navigation, and nothing parked beside the sidebar.
+        pageStack.layers.push(detailsPage, { pkgSource: source, pkgId: id })
     }
     function openCategory(id, label) {
-        pageStack.push(categoryPage, { categoryId: id, title: label })
+        pageStack.layers.push(categoryPage, { categoryId: id, title: label })
     }
     function search(text) {
         if (text.trim().length === 0) { showSection("explore"); return }
         currentSection = "explore"
+        closeLayers()
         pageStack.clear()
         pageStack.push(searchPage, { query: text })
     }
@@ -132,6 +141,8 @@ Kirigami.ApplicationWindow {
         ]
     }
 
+    Component { id: crumbsComponent; Breadcrumbs {} }
+    readonly property Component breadcrumbs: crumbsComponent
     Component { id: explorePage; ExplorePage {} }
     Component { id: searchPage; SearchPage {} }
     Component { id: categoryPage; CategoryPage {} }
@@ -141,6 +152,12 @@ Kirigami.ApplicationWindow {
     Component { id: settingsPage; SettingsPage {} }
 
     JobDialog { id: job }
+
+    Timer {
+        id: detailsLater
+        interval: 1500
+        onTriggered: root.openDetails(root.startDetails.split(":")[0], root.startDetails.split(":").slice(1).join(":"))
+    }
 
     FileDialog {
         id: appImageDialog
@@ -274,7 +291,12 @@ Kirigami.ApplicationWindow {
         if (startPage === "updates" || startPage === "installed" || startPage === "settings") showSection(startPage)
         else showSection("explore")
         if (startSearch !== "") search(startSearch)
+        if (startCategory !== "") openCategory(startCategory, startCategory.charAt(0).toUpperCase() + startCategory.slice(1))
         if (startJob !== "") job.start(startJob, "demo", "", "", () => {})
-        if (startDetails.indexOf(":") > 0) openDetails(startDetails.split(":")[0], startDetails.split(":").slice(1).join(":"))
+        // After a category, open details a moment later, like a real click.
+        if (startDetails.indexOf(":") > 0) {
+            if (startCategory !== "") detailsLater.start()
+            else openDetails(startDetails.split(":")[0], startDetails.split(":").slice(1).join(":"))
+        }
     }
 }

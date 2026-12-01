@@ -14,6 +14,7 @@ fn main() {
         "qml/AppRow.qml",
         "qml/Badge.qml",
         "qml/JobDialog.qml",
+        "qml/Breadcrumbs.qml",
     ]))
     .qt_module("Gui")
     .qt_module("Widgets")

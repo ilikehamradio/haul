@@ -6,7 +6,7 @@ import org.kde.kirigami as Kirigami
 Kirigami.ScrollablePage {
     id: page
     // Pages parked off-screen in single-column mode would show through the sidebar.
-    visible: Kirigami.ColumnView.inViewport
+    titleDelegate: applicationWindow().breadcrumbs
     property string categoryId: ""
     property var apps: null
     Component.onCompleted: applicationWindow().backend.loadCategory(categoryId)

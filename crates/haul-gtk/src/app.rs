@@ -39,6 +39,34 @@ impl App {
         self.toasts.add_toast(t);
     }
 
+    /// Where the user is: the current section, then each pushed page title
+    /// ("Explore › Programming").
+    pub fn trail(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(child) = self.stack.visible_child() {
+            parts.push(self.stack.page(&child).title().map(|t| t.to_string()).unwrap_or_default());
+        }
+        let pages = self.nav.navigation_stack();
+        for i in 1..pages.n_items() {
+            if let Some(p) = pages.item(i).and_downcast::<adw::NavigationPage>() {
+                parts.push(p.title().to_string());
+            }
+        }
+        parts.retain(|p| !p.is_empty());
+        parts.join(" › ")
+    }
+
+    /// Header for a drill-down page: the page title, with the trail that led
+    /// here as its subtitle (GNOME's two-line title; back is the back button).
+    /// Call before pushing `page`.
+    pub fn drill_header(&self, page: &adw::NavigationPage) -> adw::HeaderBar {
+        let title = adw::WindowTitle::new(&page.title(), &self.trail());
+        page.bind_property("title", &title, "title").sync_create().build();
+        let hb = adw::HeaderBar::new();
+        hb.set_title_widget(Some(&title));
+        hb
+    }
+
     pub fn on_changed(&self, f: impl Fn() + 'static) {
         self.listeners.borrow_mut().push(Box::new(f));
     }
