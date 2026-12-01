@@ -87,6 +87,13 @@
       "presentation": { "focus": true }
     },
     {
+      "label": "Uninstall from /usr (sudo)",
+      "type": "shell",
+      "command": "sudo scripts/uninstall.sh",
+      "problemMatcher": [],
+      "presentation": { "focus": true }
+    },
+    {
       "label": "Build Arch package (makepkg)",
       "type": "shell",
       "command": "makepkg -sf",

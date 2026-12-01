@@ -63,6 +63,10 @@ cargo test -p haul-core
 sudo scripts/install.sh                      # into /usr
 DESTDIR=pkg PREFIX=/usr scripts/install.sh   # for packagers
 cd packaging/arch && makepkg -si             # Arch / Artix package
+
+# Uninstalling (installs made with install.sh; for the makepkg package use: sudo pacman -R haul)
+sudo scripts/uninstall.sh                    # keeps your settings
+sudo scripts/uninstall.sh --purge            # also removes settings, caches and state
 ```
 
 The helper must be at `/usr/lib/haul/haul-helper`, because the polkit policy refers to that path. Development builds find a `haul-helper` next to the executable, but polkit will then ask for a password on every action.
