@@ -14,6 +14,27 @@ Kirigami.ScrollablePage {
     readonly property bool arch: env.family === "arch"
     property var orphans: []
     property var remotes: JSON.parse(applicationWindow().backend.flatpakRemotes())
+    // Own array so the list view updates (edits inside cfg don't notify).
+    property var rebootPackages: cfg.updates.reboot_packages.slice()
+
+    function setRebootPackages(list) {
+        rebootPackages = list
+        set("updates.reboot_packages", list)
+    }
+    function addRebootPackages(text) {
+        const next = rebootPackages.slice()
+        for (const p of text.split(/[\s,]+/)) {
+            if (p.length > 0 && !next.includes(p)) next.push(p)
+        }
+        setRebootPackages(next)
+        newRebootPackage.text = ""
+        rebootList.positionViewAtEnd()
+    }
+    function removeRebootPackage(index) {
+        const next = rebootPackages.slice()
+        next.splice(index, 1)
+        setRebootPackages(next)
+    }
 
     function save() {
         const err = applicationWindow().backend.setConfig(JSON.stringify(cfg))
@@ -143,13 +164,91 @@ Kirigami.ScrollablePage {
             checked: page.cfg.updates.reboot_notifications
             onToggled: page.set("updates.reboot_notifications", checked)
         }
-        QQC2.TextField {
+        ColumnLayout {
             Kirigami.FormData.label: "Restart after updating:"
+            Kirigami.FormData.labelAlignment: Qt.AlignTop
             Layout.fillWidth: true
-            text: page.cfg.updates.reboot_packages.join(" ")
-            onEditingFinished: page.set("updates.reboot_packages", text.split(/\s+/).filter(s => s.length > 0))
-            QQC2.ToolTip.text: "Packages whose update means a restart is recommended. * matches anything."
-            QQC2.ToolTip.visible: hovered
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+            spacing: Kirigami.Units.smallSpacing
+
+            QQC2.ScrollView {
+                id: rebootScroll
+                Layout.fillWidth: true
+                Layout.preferredHeight: Kirigami.Units.gridUnit * 11
+                QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
+                // Framed list, like other KDE settings lists.
+                Component.onCompleted: if (background) background.visible = true
+
+                ListView {
+                    id: rebootList
+                    clip: true
+                    model: page.rebootPackages
+                    delegate: QQC2.ItemDelegate {
+                        id: rebootDelegate
+                        required property string modelData
+                        required property int index
+                        width: ListView.view.width
+                        hoverEnabled: true
+                        contentItem: RowLayout {
+                            spacing: Kirigami.Units.smallSpacing
+                            QQC2.Label {
+                                text: rebootDelegate.modelData
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            QQC2.ToolButton {
+                                icon.name: "list-remove"
+                                text: "Remove"
+                                display: QQC2.AbstractButton.IconOnly
+                                QQC2.ToolTip.text: "Remove “" + rebootDelegate.modelData + "”"
+                                QQC2.ToolTip.visible: hovered
+                                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                onClicked: page.removeRebootPackage(rebootDelegate.index)
+                            }
+                        }
+                    }
+                    Kirigami.PlaceholderMessage {
+                        anchors.centerIn: parent
+                        width: parent.width - Kirigami.Units.gridUnit * 2
+                        visible: rebootList.count === 0
+                        text: "No packages"
+                        explanation: "Restarts are never recommended."
+                    }
+                }
+            }
+
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                QQC2.TextField {
+                    id: newRebootPackage
+                    Layout.fillWidth: true
+                    placeholderText: "Package or pattern, e.g. linux-*"
+                    onAccepted: page.addRebootPackages(text)
+                }
+                QQC2.Button {
+                    text: "Add"
+                    icon.name: "list-add"
+                    enabled: newRebootPackage.text.trim().length > 0
+                    onClicked: page.addRebootPackages(newRebootPackage.text)
+                }
+            }
+
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                QQC2.Label {
+                    text: "* matches any characters."
+                    opacity: 0.7
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.88
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                }
+                QQC2.Button {
+                    text: "Reset to Defaults"
+                    icon.name: "edit-reset"
+                    flat: true
+                    onClicked: page.setRebootPackages(JSON.parse(applicationWindow().backend.defaultRebootPackages()))
+                }
+            }
         }
         QQC2.CheckBox {
             visible: page.env.family === "suse"

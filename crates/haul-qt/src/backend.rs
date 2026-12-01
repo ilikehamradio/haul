@@ -80,6 +80,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "flatpakRemotes"]
         fn flatpak_remotes(self: &Backend) -> QString;
+        #[qinvokable]
+        #[cxx_name = "defaultRebootPackages"]
+        fn default_reboot_packages(self: &Backend) -> QString;
 
         // ------------------------------------------------------ signals
         #[qsignal]
@@ -374,6 +377,10 @@ impl qobject::Backend {
         let p = path.to_string();
         let p = p.strip_prefix("file://").unwrap_or(&p);
         haul_core::backend::appimage::is_appimage(std::path::Path::new(p))
+    }
+
+    fn default_reboot_packages(&self) -> QString {
+        QString::from(&json!(haul_core::reboot::DEFAULT_REBOOT_PACKAGES).to_string())
     }
 
     fn flatpak_remotes(&self) -> QString {
