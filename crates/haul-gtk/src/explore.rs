@@ -221,13 +221,13 @@ pub fn grid(app: &Rc<App>, pkgs: &[Package]) -> gtk::FlowBox {
     g
 }
 
-fn open_category(app: &Rc<App>, id: &str, label: &str) {
+pub fn open_category(app: &Rc<App>, id: &str, label: &str) {
     let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
     holder.append(&spinner_page("Loading…"));
     let tv = adw::ToolbarView::new();
-    tv.add_top_bar(&adw::HeaderBar::new());
     tv.set_content(Some(&holder));
     let page = adw::NavigationPage::new(&tv, label);
+    tv.add_top_bar(&app.drill_header(&page));
     app.nav.push(&page);
     let engine = app.engine.clone();
     let id = id.to_string();

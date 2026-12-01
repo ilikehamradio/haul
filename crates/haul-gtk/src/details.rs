@@ -11,9 +11,9 @@ pub fn open(app: &Rc<App>, source: Source, id: &str) {
     let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
     holder.set_vexpand(true);
     let tv = adw::ToolbarView::new();
-    tv.add_top_bar(&adw::HeaderBar::new());
     tv.set_content(Some(&holder));
     let page = adw::NavigationPage::new(&tv, "Details");
+    tv.add_top_bar(&app.drill_header(&page));
     app.nav.push(&page);
     load(app, &holder, &page, source, id.to_string());
 }

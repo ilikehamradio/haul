@@ -148,18 +148,47 @@ manage=no
 
 running() { pgrep -u "$user_uid" -x "$1" >/dev/null 2>&1; }
 
-# Start the tray as the user. It only needs the session bus.
+# The user's desktop session environment (session bus, display), read from
+# a running process of that session. The session bus is not always
+# /run/user/UID/bus: without systemd (e.g. Artix) the desktop is usually
+# started by dbus-run-session with a private bus address, and a tray on any
+# other bus never appears in the panel.
+session_env() {
+    for name in plasmashell gnome-shell cinnamon xfce4-panel mate-panel lxqt-panel \
+                budgie-panel wf-panel kwin_wayland kwin_x11 ksmserver gnome-session-binary \
+                xfce4-session cinnamon-session mate-session lxqt-session haul-gtk haul-qt; do
+        for pid in $(pgrep -u "$user_uid" -x "$name" 2>/dev/null); do
+            e=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null \
+                | grep -E '^(DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|DISPLAY|WAYLAND_DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XAUTHORITY)=') || continue
+            if printf '%s\n' "$e" | grep -q '^DBUS_SESSION_BUS_ADDRESS='; then
+                printf '%s\n' "$e"
+                return 0
+            fi
+        done
+    done
+    # Last resort: the systemd-style per-user bus.
+    if [ -S "/run/user/$user_uid/bus" ]; then
+        printf 'XDG_RUNTIME_DIR=/run/user/%s\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus\n' "$user_uid" "$user_uid"
+    fi
+    return 0
+}
+
+# Start the tray as the user, inside their desktop session.
 start_tray() {
-    if [ ! -S "/run/user/$user_uid/bus" ]; then
-        note "No desktop session found for $user; the tray starts at your next login (or run: haul tray)."
+    if [ -z "$session" ]; then
+        note "No running desktop session found for $user; the tray starts at your next login (or run: haul tray)."
         return 0
     fi
+    set --
+    while IFS= read -r kv; do
+        [ -n "$kv" ] && set -- "$@" "$kv"
+    done <<EOT
+$session
+EOT
     if [ "$(id -u)" -eq 0 ] && [ "$user" != root ]; then
-        sudo -u "$user" -H env XDG_RUNTIME_DIR="/run/user/$user_uid" \
-            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$user_uid/bus" \
-            setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
+        sudo -u "$user" -H env "$@" setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
     else
-        setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
+        env "$@" setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
     fi
     note "Started the tray icon."
 }
@@ -170,10 +199,33 @@ autostart_on() {
     ! { [ -f "$o" ] && grep -q '^Hidden=true' "$o"; }
 }
 
+# Read the desktop session before anything is closed (an open Haul
+# window is also a valid source).
+session=""
+if [ "$manage" = yes ]; then session=$(session_env || true); fi
+
+# A tray connected to a different bus than the desktop's is invisible.
+tray_on_wrong_bus() {
+    want=$(printf '%s\n' "$session" | grep '^DBUS_SESSION_BUS_ADDRESS=' || true)
+    [ -n "$want" ] || return 1
+    for pid in $(pgrep -u "$user_uid" -x haul-tray 2>/dev/null); do
+        have=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep '^DBUS_SESSION_BUS_ADDRESS=' || true)
+        [ "$have" != "$want" ] && return 0
+    done
+    return 1
+}
+
 if [ -z "$pending" ]; then
     say "Everything is already up to date."
-    if [ "$manage" = yes ] && ! running haul-tray && autostart_on; then
-        start_tray
+    if [ "$manage" = yes ]; then
+        if running haul-tray && tray_on_wrong_bus; then
+            note "The tray icon was running outside your desktop session; restarting it."
+            pkill -u "$user_uid" -x haul-tray 2>/dev/null || true
+            sleep 1
+            start_tray
+        elif ! running haul-tray && autostart_on; then
+            start_tray
+        fi
     fi
     exit 0
 fi

@@ -37,6 +37,7 @@ extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char 
         {QStringLiteral("startPage"), QString::fromUtf8(page ? page : "")},
         {QStringLiteral("startDetails"), qEnvironmentVariable("HAUL_SNAPSHOT_DETAILS")},
         {QStringLiteral("startJob"), qEnvironmentVariable("HAUL_SNAPSHOT_JOB")},
+        {QStringLiteral("startCategory"), qEnvironmentVariable("HAUL_SNAPSHOT_CATEGORY")},
         {QStringLiteral("startSearch"), qEnvironmentVariable("HAUL_SNAPSHOT_SEARCH")},
     });
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,

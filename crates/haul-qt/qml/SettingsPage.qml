@@ -7,7 +7,7 @@ import org.kde.kirigami as Kirigami
 Kirigami.ScrollablePage {
     id: page
     // Pages parked off-screen in single-column mode would show through the sidebar.
-    visible: Kirigami.ColumnView.inViewport
+    titleDelegate: applicationWindow().breadcrumbs
     title: "Settings"
     property var cfg: JSON.parse(applicationWindow().backend.getConfig())
     readonly property var env: applicationWindow().env

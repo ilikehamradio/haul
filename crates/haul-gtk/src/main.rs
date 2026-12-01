@@ -243,6 +243,10 @@ fn snapshot_for_debugging(app: &Rc<App>, explore: &Rc<explore::Explore>) {
     if let Ok(q) = std::env::var("HAUL_SNAPSHOT_SEARCH") {
         explore.search(app, q);
     }
+    if let Ok(c) = std::env::var("HAUL_SNAPSHOT_CATEGORY") {
+        let label = haul_core::engine::CATEGORIES.iter().find(|x| x.0 == c).map(|x| x.1).unwrap_or("Category");
+        explore::open_category(app, &c, label);
+    }
     if let Ok(d) = std::env::var("HAUL_SNAPSHOT_DETAILS")
         && let Some((s, id)) = d.split_once(':')
             && let Some(src) = Source::parse(s) {
