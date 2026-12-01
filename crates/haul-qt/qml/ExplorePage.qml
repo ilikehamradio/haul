@@ -102,6 +102,7 @@ Kirigami.ScrollablePage {
         GridLayout {
             visible: page.home !== null
             Layout.fillWidth: true
+            uniformCellWidths: true
             columns: Math.max(2, Math.floor(page.width / (Kirigami.Units.gridUnit * 12)))
             columnSpacing: Kirigami.Units.smallSpacing
             rowSpacing: Kirigami.Units.smallSpacing
@@ -120,6 +121,9 @@ Kirigami.ScrollablePage {
 
         Kirigami.Heading { text: "Editor’s Picks"; level: 2; visible: page.home !== null && page.home.featured.length > 6; Layout.topMargin: Kirigami.Units.largeSpacing }
         Kirigami.CardsLayout {
+            // Same column widths in every grid, whatever the text length.
+            uniformCellWidths: true
+            uniformCellHeights: true
             Layout.fillWidth: true
             maximumColumns: 4
             Repeater {
@@ -129,6 +133,9 @@ Kirigami.ScrollablePage {
         }
         Kirigami.Heading { text: "New & Updated"; level: 2; visible: page.home !== null && page.home.recent.length > 0; Layout.topMargin: Kirigami.Units.largeSpacing }
         Kirigami.CardsLayout {
+            // Same column widths in every grid, whatever the text length.
+            uniformCellWidths: true
+            uniformCellHeights: true
             Layout.fillWidth: true
             maximumColumns: 4
             Repeater {

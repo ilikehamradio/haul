@@ -18,6 +18,9 @@ Kirigami.ScrollablePage {
         QQC2.BusyIndicator { visible: page.apps === null; running: visible; Layout.alignment: Qt.AlignHCenter }
         QQC2.Label { visible: page.apps !== null; text: page.apps ? page.apps.length + " applications" : ""; opacity: 0.7 }
         Kirigami.CardsLayout {
+            // Same column widths in every grid, whatever the text length.
+            uniformCellWidths: true
+            uniformCellHeights: true
             Layout.fillWidth: true
             maximumColumns: 4
             Repeater {

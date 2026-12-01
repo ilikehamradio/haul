@@ -7,9 +7,12 @@ set -eu
 out=$(realpath -m "$1"); shift
 bin=$(realpath "${HAUL_GTK_BIN:-$(dirname "$0")/../target/release/haul-gtk}")
 sock="haul-snap-$$"
+# Screen size follows HAUL_SNAPSHOT_SIZE (WxH) when given.
+size=$(printf "%s\n" "$@" | sed -n "s/^HAUL_SNAPSHOT_SIZE=//p")
+if [ -n "$size" ]; then W=$(( ${size%x*} + 80 )); H=$(( ${size#*x} + 60 )); else W=1200; H=840; fi
 log="${TMPDIR:-/tmp}/haul-snapshot-$$.log"
-setsid dbus-run-session -- env "$@" HAUL_SNAPSHOT="$out" SOCK="$sock" BIN="$bin" sh -c '
-  kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --socket "$SOCK" --width 1200 --height 840 &
+setsid dbus-run-session -- env "$@" W="$W" H="$H" HAUL_SNAPSHOT="$out" SOCK="$sock" BIN="$bin" sh -c '
+  kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --socket "$SOCK" --width "${W:-1200}" --height "${H:-840}" &
   kw=$!
   i=0; while [ ! -S "$XDG_RUNTIME_DIR/$SOCK" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
   sleep 1

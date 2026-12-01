@@ -3,6 +3,9 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
+// Progress for install/remove/update. Kirigami.Dialog has no padding by
+// design (for edge-to-edge lists), so non-list content sets it explicitly,
+// matching Kirigami.PromptDialog.
 Kirigami.Dialog {
     id: dlg
     property var after: null
@@ -11,7 +14,8 @@ Kirigami.Dialog {
     property string statusText: ""
     property real fraction: -1
 
-    preferredWidth: Kirigami.Units.gridUnit * 34
+    padding: Kirigami.Units.largeSpacing
+    preferredWidth: Kirigami.Units.gridUnit * 30
     closePolicy: running ? QQC2.Popup.NoAutoClose : QQC2.Popup.CloseOnEscape
     showCloseButton: !running
     standardButtons: running ? Kirigami.Dialog.NoButton : Kirigami.Dialog.Close
@@ -28,29 +32,39 @@ Kirigami.Dialog {
         statusText = "Starting…"
         fraction = -1
         log.text = ""
-        details.checked = false
+        detailsButton.checked = false
         open()
         applicationWindow().backend.run(kind, source, id)
     }
 
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
+
         QQC2.Label {
             Layout.fillWidth: true
             text: dlg.failed ? "The operation failed" : dlg.statusText
             color: dlg.failed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
-            font.weight: Font.DemiBold
             wrapMode: Text.Wrap
         }
+
         QQC2.ProgressBar {
             Layout.fillWidth: true
             visible: dlg.running
             indeterminate: dlg.fraction < 0
             value: Math.max(0, dlg.fraction)
         }
-        QQC2.CheckBox { id: details; text: "Show details" }
+
+        QQC2.Button {
+            id: detailsButton
+            checkable: true
+            flat: true
+            text: checked ? "Hide Details" : "Show Details"
+            icon.name: checked ? "arrow-up" : "arrow-down"
+            Layout.alignment: Qt.AlignLeft
+        }
+
         QQC2.ScrollView {
-            visible: details.checked
+            visible: detailsButton.checked
             Layout.fillWidth: true
             Layout.preferredHeight: Kirigami.Units.gridUnit * 14
             QQC2.TextArea {
@@ -77,7 +91,7 @@ Kirigami.Dialog {
             } else {
                 dlg.failed = true
                 log.append("\n" + message)
-                details.checked = true
+                detailsButton.checked = true
             }
         }
     }

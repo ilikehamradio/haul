@@ -427,6 +427,10 @@ impl Engine {
             .collect();
         recent.sort_by_key(|c| std::cmp::Reverse(c.release_date));
         let recent = recent.into_iter().take(24).map(|c| self.component_package(c, &ni, &fi)).collect();
+        let mut featured = featured;
+        let mut recent: Vec<Package> = recent;
+        crate::icons::prepare_packages(&mut featured);
+        crate::icons::prepare_packages(&mut recent);
         Home { featured, recent }
     }
 
@@ -446,7 +450,9 @@ impl Engine {
             qb.cmp(&qa).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         let pkgs = comps.iter().map(|c| self.component_package(c, &ni, &fi)).collect();
-        self.merge(pkgs)
+        let mut out = self.merge(pkgs);
+        crate::icons::prepare_packages(&mut out);
+        out
     }
 
     /// Search every enabled source. Slow sources (AUR) run in parallel.
@@ -502,7 +508,9 @@ impl Engine {
             self.enrich(p, &cat, &desktop);
         }
         let merged = self.merge(results);
-        rank_results(merged, query)
+        let mut ranked = rank_results(merged, query);
+        crate::icons::prepare_packages(&mut ranked);
+        ranked
     }
 
     pub fn installed(&self) -> Vec<Package> {
@@ -521,6 +529,7 @@ impl Engine {
             self.enrich(p, &cat, &desktop);
         }
         out.sort_by_key(|p| p.name.to_lowercase());
+        crate::icons::prepare_packages(&mut out);
         out
     }
 
@@ -568,6 +577,7 @@ impl Engine {
                     alts.push(PackageRef { source: Source::Flatpak, id: fid.clone(), origin: c.origin.clone(), installed });
                 }
         p.alternatives = alts;
+        p.icon = crate::icons::displayable(&p.icon);
         Ok(p)
     }
 
@@ -613,6 +623,7 @@ impl Engine {
                     u.icon = Icon::Themed(d.icon.clone());
                 }
         }
+        crate::icons::prepare_updates(&mut report.updates);
         report.reboot_required = if cfg.updates.reboot_notifications { reboot::reboot_required(&cfg) } else { None };
         status = Status {
             checked_at: now_secs(),

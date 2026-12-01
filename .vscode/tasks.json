@@ -1,0 +1,127 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "cargo build (workspace)",
+      "type": "shell",
+      "command": "cargo build --workspace",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "cargo build --release",
+      "type": "shell",
+      "command": "cargo build --release --workspace",
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "cargo build GTK only (no Qt)",
+      "type": "shell",
+      "command": "cargo build -p haul -p haul-gtk -p haul-tray -p haul-helper",
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "cargo test (haul-core)",
+      "type": "shell",
+      "command": "cargo test -p haul-core",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "cargo clippy",
+      "type": "shell",
+      "command": "cargo clippy --workspace --all-targets",
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "cargo fmt",
+      "type": "shell",
+      "command": "cargo fmt --all",
+      "problemMatcher": []
+    },
+    {
+      "label": "Run GTK interface (release)",
+      "type": "shell",
+      "command": "cargo run --release -p haul-gtk -- ${input:page}",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "Run Qt interface (release)",
+      "type": "shell",
+      "command": "cargo run --release -p haul-qt -- ${input:page}",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "Run tray (release)",
+      "type": "shell",
+      "command": "cargo run --release -p haul-tray",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "CLI: check for updates",
+      "type": "shell",
+      "command": "cargo run --release -p haul -- check",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "Snapshot GTK page (headless)",
+      "type": "shell",
+      "command": "cargo build --release -p haul-gtk && scripts/snapshot.sh ${workspaceFolder}/target/snapshot-gtk.png HAUL_SNAPSHOT_PAGE=${input:snapshotPage} HAUL_SNAPSHOT_DELAY=8 && xdg-open ${workspaceFolder}/target/snapshot-gtk.png",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "Snapshot Qt page (offscreen)",
+      "type": "shell",
+      "command": "cargo build --release -p haul-qt && QT_QPA_PLATFORM=offscreen HAUL_SNAPSHOT=${workspaceFolder}/target/snapshot-qt.png HAUL_SNAPSHOT_DELAY=8 target/release/haul-qt --page ${input:snapshotPage} && xdg-open ${workspaceFolder}/target/snapshot-qt.png",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "Install to /usr (sudo)",
+      "type": "shell",
+      "command": "cargo build --release --workspace && sudo scripts/install.sh",
+      "problemMatcher": ["$rustc"],
+      "presentation": { "focus": true }
+    },
+    {
+      "label": "Uninstall from /usr (sudo)",
+      "type": "shell",
+      "command": "sudo scripts/uninstall.sh",
+      "problemMatcher": [],
+      "presentation": { "focus": true }
+    },
+    {
+      "label": "Build Arch package (makepkg)",
+      "type": "shell",
+      "command": "makepkg -sf",
+      "options": { "cwd": "${workspaceFolder}/packaging/arch" },
+      "problemMatcher": [],
+      "presentation": { "focus": true }
+    },
+    {
+      "label": "CI: watch latest run",
+      "type": "shell",
+      "command": "gh run watch $(gh run list --limit 1 --json databaseId -q '.[0].databaseId') --exit-status",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "page",
+      "type": "pickString",
+      "description": "Start on page",
+      "options": ["", "--page explore", "--page installed", "--page updates", "--page settings"],
+      "default": ""
+    },
+    {
+      "id": "snapshotPage",
+      "type": "pickString",
+      "description": "Page to render",
+      "options": ["explore", "installed", "updates"],
+      "default": "explore"
+    }
+  ]
+}

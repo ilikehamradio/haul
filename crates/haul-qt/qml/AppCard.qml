@@ -7,6 +7,7 @@ Kirigami.AbstractCard {
     id: card
     property var pkg
     showClickFeedback: true
+    Layout.fillWidth: true
     onClicked: applicationWindow().openDetails(pkg.source, pkg.id)
     contentItem: RowLayout {
         spacing: Kirigami.Units.largeSpacing

@@ -39,7 +39,7 @@ pub fn build(app: &Rc<App>) -> Rc<Explore> {
     results_box.set_margin_bottom(24);
     results_box.set_margin_start(12);
     results_box.set_margin_end(12);
-    let filters = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let filters = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let names: Vec<&str> = SOURCE_FILTERS.iter().map(|f| f.0).collect();
     let source_filter = gtk::DropDown::from_strings(&names);
     let apps_only = gtk::ToggleButton::with_label("Applications only");
@@ -54,7 +54,7 @@ pub fn build(app: &Rc<App>) -> Rc<Explore> {
     results_list.set_selection_mode(gtk::SelectionMode::None);
     let results_status = adw::StatusPage::new();
     results_status.set_icon_name(Some("edit-find-symbolic"));
-    results_status.set_title("No results");
+    results_status.set_title("No Results");
     results_status.set_visible(false);
     results_box.append(&filters);
     results_box.append(&results_list);
@@ -105,7 +105,7 @@ pub fn build(app: &Rc<App>) -> Rc<Explore> {
 fn build_home(app: &Rc<App>, home: haul_core::engine::Home) -> gtk::Widget {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
     content.set_margin_top(18);
-    content.set_margin_bottom(30);
+    content.set_margin_bottom(24);
     content.set_margin_start(12);
     content.set_margin_end(12);
 
@@ -142,11 +142,11 @@ fn build_home(app: &Rc<App>, home: haul_core::engine::Home) -> gtk::Widget {
     cats.set_homogeneous(true);
     cats.set_max_children_per_line(5);
     cats.set_min_children_per_line(2);
-    cats.set_column_spacing(10);
-    cats.set_row_spacing(10);
+    cats.set_column_spacing(12);
+    cats.set_row_spacing(12);
     for (id, label, icon, _) in CATEGORIES {
         let b = gtk::Button::new();
-        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let img = gtk::Image::from_icon_name(icon);
         img.set_pixel_size(24);
         inner.append(&img);
@@ -170,7 +170,7 @@ fn build_home(app: &Rc<App>, home: haul_core::engine::Home) -> gtk::Widget {
     if home.featured.is_empty() && home.recent.is_empty() {
         let s = adw::StatusPage::new();
         s.set_icon_name(Some("system-search-symbolic"));
-        s.set_title("Search for software");
+        s.set_title("Search for Software");
         s.set_description(Some("No application catalog was found. Use the search button to find packages."));
         content.append(&s);
     }
@@ -181,12 +181,12 @@ fn build_home(app: &Rc<App>, home: haul_core::engine::Home) -> gtk::Widget {
 }
 
 fn featured_banner(app: &Rc<App>, p: &Package) -> gtk::Widget {
-    let b = gtk::Box::new(gtk::Orientation::Horizontal, 28);
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 24);
     b.add_css_class("featured");
     b.add_css_class(&banner_class(&p.name));
     b.set_hexpand(true);
     b.append(&icon_image(&p.icon, 128));
-    let text = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 6);
     text.set_valign(gtk::Align::Center);
     let name = gtk::Label::new(Some(&p.name));
     name.add_css_class("title-1");

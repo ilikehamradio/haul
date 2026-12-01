@@ -36,6 +36,7 @@ extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char 
     engine.setInitialProperties({
         {QStringLiteral("startPage"), QString::fromUtf8(page ? page : "")},
         {QStringLiteral("startDetails"), qEnvironmentVariable("HAUL_SNAPSHOT_DETAILS")},
+        {QStringLiteral("startJob"), qEnvironmentVariable("HAUL_SNAPSHOT_JOB")},
         {QStringLiteral("startSearch"), qEnvironmentVariable("HAUL_SNAPSHOT_SEARCH")},
     });
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
@@ -46,6 +47,9 @@ extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char 
     const QString snap = qEnvironmentVariable("HAUL_SNAPSHOT");
     if (!snap.isEmpty() && !engine.rootObjects().isEmpty()) {
         auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        const QString size = qEnvironmentVariable("HAUL_SNAPSHOT_SIZE");  // e.g. 1150x2400
+        if (win && size.contains(QLatin1Char('x')))
+            win->resize(size.section(QLatin1Char('x'), 0, 0).toInt(), size.section(QLatin1Char('x'), 1, 1).toInt());
         const int delay = qEnvironmentVariableIntValue("HAUL_SNAPSHOT_DELAY");
         QTimer::singleShot((delay > 0 ? delay : 6) * 1000, &app, [win, snap]() {
             if (win)

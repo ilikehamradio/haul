@@ -100,7 +100,7 @@ Kirigami.ScrollablePage {
                         onClicked: {
                             let c = []
                             if (page.pkg.appstream_id) c.push(page.pkg.appstream_id)
-                            if (page.pkg.source === "appimage") c.unshift("haul-appimage-" + page.pkg.id)
+                            if (page.pkg.source === "appimage") c.unshift(page.pkg.id)
                             else c.push(page.pkg.id)
                             if (!applicationWindow().backend.launch(JSON.stringify(c)))
                                 applicationWindow().showPassiveNotification("Could not find a launcher for this application")
@@ -178,7 +178,7 @@ Kirigami.ScrollablePage {
             QQC2.Label { Kirigami.FormData.label: "License:"; text: page.pkg && page.pkg.license ? page.pkg.license : ""; visible: text !== ""; wrapMode: Text.Wrap }
             Kirigami.UrlButton { Kirigami.FormData.label: "Homepage:"; url: page.pkg && page.pkg.homepage ? page.pkg.homepage : ""; visible: url !== "" }
             Repeater {
-                model: page.pkg ? page.pkg.extraRows.filter(r => r.key !== "Verified") : []
+                model: page.pkg ? page.pkg.extraRows.filter(r => r.key !== "Verified" && r.key !== "Update URL") : []
                 QQC2.Label {
                     Kirigami.FormData.label: modelData.key + ":"
                     text: modelData.value
@@ -200,7 +200,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             Kirigami.Heading { text: "Updates"; level: 3 }
             QQC2.Label {
-                text: "Formats: zsync|URL · gh-releases-zsync|owner|repo|latest|*.zsync · gh-releases-direct|owner|repo|latest|*x86_64.AppImage"
+                text: "A GitHub, GitLab, Codeberg or Forgejo release download link (use * for the changing part of the file name), or a direct download URL. Leave empty to use the update information built into the AppImage. Shared with Gear Lever."
                 wrapMode: Text.Wrap
                 opacity: 0.7
                 Layout.fillWidth: true
@@ -209,8 +209,8 @@ Kirigami.ScrollablePage {
                 QQC2.TextField {
                     id: updSrc
                     Layout.fillWidth: true
-                    text: page.extra("Update source") === "none" ? "" : page.extra("Update source")
-                    placeholderText: "Update source"
+                    text: page.extra("Update URL")
+                    placeholderText: "https://github.com/owner/repo/releases/download/latest/App-*-x86_64.AppImage"
                 }
                 QQC2.Button {
                     text: "Save"

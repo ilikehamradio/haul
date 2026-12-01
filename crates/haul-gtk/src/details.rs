@@ -42,7 +42,7 @@ fn load(app: &Rc<App>, holder: &gtk::Box, page: &adw::NavigationPage, source: So
                 Err(e) => {
                     let s = adw::StatusPage::new();
                     s.set_icon_name(Some("dialog-error-symbolic"));
-                    s.set_title("Could not load details");
+                    s.set_title("Could Not Load Details");
                     s.set_description(Some(&format!("{e:#}")));
                     s.set_vexpand(true);
                     holder.append(&s);
@@ -58,7 +58,8 @@ fn launch_candidates(p: &Package) -> Vec<String> {
         v.push(a.clone());
     }
     match p.source {
-        Source::AppImage => v.insert(0, format!("haul-appimage-{}", p.id)),
+        // Gear Lever-style entries are <id>.desktop.
+        Source::AppImage => v.insert(0, p.id.clone()),
         _ => v.push(p.id.clone()),
     }
     v
@@ -112,7 +113,7 @@ fn build(app: &Rc<App>, holder: &gtk::Box, page: &adw::NavigationPage, p: Packag
     header.append(&info);
 
     // ------------------------------------------------------------ actions
-    let actions = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
     actions.set_valign(gtk::Align::Center);
     if !p.alternatives.is_empty() {
         let mut labels = vec![format!("{} ({})", p.source.label(), if p.origin.is_empty() { "-" } else { &p.origin })];
@@ -138,7 +139,7 @@ fn build(app: &Rc<App>, holder: &gtk::Box, page: &adw::NavigationPage, p: Packag
         actions.append(&lbl);
         actions.append(&dd);
     }
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     if p.is_installed() {
         if p.is_app {
             let launch = gtk::Button::with_label("Launch");
@@ -179,7 +180,7 @@ fn build(app: &Rc<App>, holder: &gtk::Box, page: &adw::NavigationPage, p: Packag
     // -------------------------------------------------------- screenshots
     if !p.screenshots.is_empty() && app.engine.config().general.load_screenshots {
         let carousel = adw::Carousel::new();
-        carousel.set_spacing(16);
+        carousel.set_spacing(12);
         carousel.set_height_request(380);
         for s in p.screenshots.iter().take(8) {
             let pic = gtk::Picture::new();
@@ -257,7 +258,7 @@ fn build(app: &Rc<App>, holder: &gtk::Box, page: &adw::NavigationPage, p: Packag
         r.add_suffix(&b);
     }
     for (k, v) in &p.extra {
-        if k == "Verified" {
+        if k == "Verified" || k == "Update URL" {
             continue;
         }
         if v.starts_with("https://") {
@@ -282,13 +283,14 @@ fn build(app: &Rc<App>, holder: &gtk::Box, page: &adw::NavigationPage, p: Packag
     if p.source == Source::AppImage {
         let g = adw::PreferencesGroup::new();
         g.set_title("Updates");
-        g.set_description(Some("Update information format: zsync|URL, gh-releases-zsync|owner|repo|latest|*.zsync or gh-releases-direct|owner|repo|latest|*x86_64.AppImage"));
+        g.set_description(Some(
+            "A GitHub, GitLab, Codeberg or Forgejo release download link (use * for the changing part of the file name), or a direct download URL. Leave empty to use the update information built into the AppImage. Shared with Gear Lever.",
+        ));
         let entry = adw::EntryRow::new();
-        entry.set_title("Update source");
-        if let Some((_, v)) = p.extra.iter().find(|(k, _)| k == "Update source")
-            && v != "none" {
-                entry.set_text(v);
-            }
+        entry.set_title("Update URL");
+        if let Some((_, v)) = p.extra.iter().find(|(k, _)| k == "Update URL") {
+            entry.set_text(v);
+        }
         entry.set_show_apply_button(true);
         let (app2, id) = (app.clone(), p.id.clone());
         entry.connect_apply(move |e| {

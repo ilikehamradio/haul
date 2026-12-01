@@ -129,3 +129,15 @@ mod exec_tests {
         assert_eq!(super::split_exec("/usr/bin/flatpak run --branch=stable org.x.Y @@u %U @@"), ["/usr/bin/flatpak", "run", "--branch=stable", "org.x.Y", "@@u", "@@"]);
     }
 }
+
+/// Fake long operation used only by the GUIs' snapshot mode (HAUL_SNAPSHOT)
+/// to render progress dialogs without touching the system.
+pub fn demo_job(sink: crate::model::Sink) -> anyhow::Result<()> {
+    use crate::model::Event;
+    for i in 0..=200u32 {
+        sink(Event::Status { text: "Downloading packages".into(), fraction: Some(f64::from(i) / 200.0) });
+        sink(Event::Log(format!("( {i:>3}/200) downloading example-package-{i}-1-x86_64.pkg.tar.zst")));
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    Ok(())
+}

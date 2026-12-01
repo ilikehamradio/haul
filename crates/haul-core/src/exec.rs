@@ -184,11 +184,10 @@ pub fn helper_path() -> PathBuf {
             if p.is_file() {
                 // Inside an AppImage the binary lives on a FUSE mount that
                 // root cannot read, so pkexec needs a copy outside of it.
-                if std::env::var_os("APPIMAGE").is_some() {
-                    if let Some(copy) = copy_helper_out(&p) {
+                if std::env::var_os("APPIMAGE").is_some()
+                    && let Some(copy) = copy_helper_out(&p) {
                         return copy;
                     }
-                }
                 return p;
             }
         }
