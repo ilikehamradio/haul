@@ -121,11 +121,27 @@ impl Pacman {
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        base.join("haul-checkup-db")
+        base.join("haul-checkup-db2")
+    }
+
+    /// Copy a sync database keeping its modification time. pacman sends
+    /// that time to the mirror as If-Modified-Since, so a copy stamped with
+    /// the current time would make every later refresh answer "not
+    /// modified" and keep stale package lists.
+    fn seed_db(src: &Path, dst: &Path, mtime: std::time::SystemTime) -> std::io::Result<()> {
+        let part = dst.with_extension("db.haul-seed");
+        std::fs::copy(src, &part)?;
+        std::fs::File::options().write(true).open(&part)?.set_modified(mtime)?;
+        std::fs::rename(&part, dst)
     }
 
     fn refresh_private_dbs(&self, sink: Sink) -> Result<PathBuf> {
         let tmp = Self::checkup_dbpath();
+        // Earlier versions stamped seeded copies with the copy time, which
+        // left them stuck on old package lists: discard that directory.
+        if let Some(old) = tmp.parent().map(|p| p.join("haul-checkup-db")) {
+            let _ = std::fs::remove_dir_all(old);
+        }
         let sync = tmp.join("sync");
         std::fs::create_dir_all(&sync)?;
         let local_link = tmp.join("local");
@@ -136,13 +152,13 @@ impl Pacman {
         for repo in &self.conf.repos {
             let src = self.conf.db_path.join("sync").join(format!("{repo}.db"));
             let dst = sync.join(format!("{repo}.db"));
-            let newer = match (std::fs::metadata(&src).and_then(|m| m.modified()), std::fs::metadata(&dst).and_then(|m| m.modified())) {
-                (Ok(a), Ok(b)) => a > b,
-                (Ok(_), Err(_)) => true,
-                _ => false,
+            let Ok(src_time) = std::fs::metadata(&src).and_then(|m| m.modified()) else { continue };
+            let newer = match std::fs::metadata(&dst).and_then(|m| m.modified()) {
+                Ok(dst_time) => src_time > dst_time,
+                Err(_) => true,
             };
             if newer {
-                let _ = std::fs::copy(&src, &dst);
+                let _ = Self::seed_db(&src, &dst, src_time);
             }
         }
         // A stale lock from a crashed run would block the refresh.

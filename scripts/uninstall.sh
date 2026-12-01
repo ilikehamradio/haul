@@ -72,7 +72,7 @@ if [ "$purge" = yes ] && [ -z "$DESTDIR" ]; then
         done
         # Private package databases used for update checks (pacman).
         uid=$(id -u "$user")
-        rm -rf "/run/user/$uid/haul-checkup-db" "/run/user/$uid/haul" 2>/dev/null || true
+        rm -rf "/run/user/$uid/haul-checkup-db" "/run/user/$uid/haul-checkup-db2" "/run/user/$uid/haul" 2>/dev/null || true
     fi
 fi
 
