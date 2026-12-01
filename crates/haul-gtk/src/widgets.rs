@@ -88,7 +88,21 @@ pub fn app_tile(p: &Package) -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     b.add_css_class("card");
     b.add_css_class("app-tile");
-    b.append(&icon_image(&p.icon, 64));
+    // Installed apps get a check emblem on the icon (as in Mint's store)
+    // instead of another badge, so the badge row always fits one line.
+    let icon = gtk::Overlay::new();
+    icon.set_child(Some(&icon_image(&p.icon, 64)));
+    icon.set_valign(gtk::Align::Center);
+    if p.is_installed() || p.alternatives.iter().any(|a| a.installed) {
+        let check = gtk::Image::from_icon_name("object-select-symbolic");
+        check.set_pixel_size(12);
+        check.add_css_class("installed-emblem");
+        check.set_halign(gtk::Align::End);
+        check.set_valign(gtk::Align::End);
+        check.set_tooltip_text(Some("Installed"));
+        icon.add_overlay(&check);
+    }
+    b.append(&icon);
     let text = gtk::Box::new(gtk::Orientation::Vertical, 6);
     text.set_valign(gtk::Align::Center);
     text.set_hexpand(true);
@@ -109,9 +123,9 @@ pub fn app_tile(p: &Package) -> gtk::Widget {
     for a in p.alternatives.iter().take(2) {
         badges.append(&source_badge(a.source, ""));
     }
-    if p.is_installed() || p.alternatives.iter().any(|a| a.installed) {
-        badges.append(&installed_badge());
-    }
+    // Summary always reserves two lines so tiles line up.
+    summary.set_height_request(2 * 15);
+    summary.set_valign(gtk::Align::Start);
     text.append(&name);
     text.append(&summary);
     text.append(&badges);
@@ -208,6 +222,7 @@ flowboxchild { padding: 0; border-radius: 12px; }
 .badge-flatpak { background: alpha(#9141ac, 0.35); }
 .badge-appimage { background: alpha(#e66100, 0.35); }
 .badge-installed { background: alpha(#2ec27e, 0.35); }
+.installed-emblem { background: @success_bg_color; color: white; border-radius: 99px; padding: 4px; margin: 0 -2px -2px 0; box-shadow: 0 0 0 2px @card_bg_color; }
 .badge-reboot { background: alpha(#e01b24, 0.38); }
 .featured { border-radius: 18px; padding: 24px 36px; min-height: 180px; color: white; }
 .featured .title-1 { color: white; }
