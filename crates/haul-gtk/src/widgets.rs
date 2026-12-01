@@ -236,6 +236,9 @@ flowboxchild { padding: 0; border-radius: 12px; }
 .category-button { padding: 12px 18px; border-radius: 12px; }
 .category-button image { margin-right: 6px; }
 .screenshot { border-radius: 12px; }
+gridview.app-grid { background: none; padding: 0 12px 24px 12px; }
+gridview.app-grid > child { padding: 6px; background: none; border-radius: 12px; }
+gridview.app-grid > child:focus-visible { outline: 2px solid alpha(@accent_color, 0.5); }
 .reboot-scroller { border-radius: 12px; }
 .log-view { font-family: monospace; font-size: 0.9em; padding: 12px; }
 .details-header { padding: 6px 0 12px 0; }

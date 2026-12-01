@@ -17,6 +17,8 @@ Kirigami.ApplicationWindow {
     property var env: JSON.parse(backend.environment())
     property var status: JSON.parse(backend.status())
     property string currentSection: "explore"
+    property string pendingCategory: ""
+    property string pendingCategoryLabel: ""
 
     title: "Haul"
     width: 1150
@@ -58,7 +60,11 @@ Kirigami.ApplicationWindow {
         pageStack.layers.push(detailsPage, { pkgSource: source, pkgId: id })
     }
     function openCategory(id, label) {
-        pageStack.layers.push(categoryPage, { categoryId: id, title: label })
+        // Load first, then open the page complete (no spinner flash during
+        // the layer transition). The category button shows as pressed.
+        pendingCategory = id
+        pendingCategoryLabel = label
+        backend.loadCategory(id)
     }
     function search(text) {
         if (text.trim().length === 0) { showSection("explore"); return }
@@ -152,6 +158,15 @@ Kirigami.ApplicationWindow {
     Component { id: settingsPage; SettingsPage {} }
 
     JobDialog { id: job }
+
+    Connections {
+        target: root.backend
+        function onCategoryLoaded(id, json) {
+            if (id !== root.pendingCategory) return
+            root.pendingCategory = ""
+            root.pageStack.layers.push(categoryPage, { categoryId: id, title: root.pendingCategoryLabel, apps: JSON.parse(json) })
+        }
+    }
 
     Timer {
         id: detailsLater

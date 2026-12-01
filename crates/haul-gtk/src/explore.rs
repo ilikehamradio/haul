@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::details;
 use crate::widgets::*;
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 use haul_core::engine::CATEGORIES;
 use haul_core::model::{Package, Source};
 use std::cell::RefCell;
@@ -221,40 +221,95 @@ pub fn grid(app: &Rc<App>, pkgs: &[Package]) -> gtk::FlowBox {
     g
 }
 
+/// Open a category page. The app list is loaded first and the page is
+/// pushed already filled (no spinner flash); the grid is a virtualized
+/// GtkGridView, so only visible tiles are built even for 400+ apps.
 pub fn open_category(app: &Rc<App>, id: &str, label: &str) {
-    let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    holder.append(&spinner_page("Loading…"));
-    let tv = adw::ToolbarView::new();
-    tv.set_content(Some(&holder));
-    let page = adw::NavigationPage::new(&tv, label);
-    tv.add_top_bar(&app.drill_header(&page));
-    app.nav.push(&page);
+    if app.loading_category.replace(true) {
+        return;
+    }
     let engine = app.engine.clone();
-    let id = id.to_string();
+    let (id, label) = (id.to_string(), label.to_string());
     let app2 = app.clone();
     App::spawn(
         move || engine.category(&id),
         move |pkgs| {
-            while let Some(c) = holder.first_child() {
-                holder.remove(&c);
-            }
-            let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-            content.set_margin_top(18);
-            content.set_margin_bottom(24);
-            content.set_margin_start(12);
-            content.set_margin_end(12);
-            let count = gtk::Label::new(Some(&format!("{} applications", pkgs.len())));
-            count.add_css_class("dim-label");
-            count.set_xalign(0.0);
-            content.append(&count);
-            content.append(&grid(&app2, &pkgs));
-            let scroll = gtk::ScrolledWindow::new();
-            scroll.set_vexpand(true);
-            scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
-            scroll.set_child(Some(&clamp(&content, 1100)));
-            holder.append(&scroll);
+            app2.loading_category.set(false);
+            let content = category_view(&app2, pkgs);
+            let tv = adw::ToolbarView::new();
+            tv.set_content(Some(&content));
+            let page = adw::NavigationPage::new(&tv, &label);
+            tv.add_top_bar(&app2.drill_header(&page));
+            app2.nav.push(&page);
         },
     );
+}
+
+fn category_view(app: &Rc<App>, pkgs: Vec<Package>) -> gtk::Widget {
+    let count = gtk::Label::new(Some(&format!("{} applications", pkgs.len())));
+    count.add_css_class("dim-label");
+    count.set_xalign(0.0);
+    count.set_margin_top(18);
+    count.set_margin_bottom(6);
+    count.set_margin_start(18);
+
+    let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+    for p in pkgs {
+        store.append(&glib::BoxedAnyObject::new(p));
+    }
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
+        }
+    });
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let (Some(obj), Some(slot)) = (
+            item.item().and_downcast::<glib::BoxedAnyObject>(),
+            item.child().and_downcast::<gtk::Box>(),
+        ) else {
+            return;
+        };
+        while let Some(c) = slot.first_child() {
+            slot.remove(&c);
+        }
+        slot.append(&app_tile(&obj.borrow::<Package>()));
+    });
+    let grid = gtk::GridView::new(Some(gtk::NoSelection::new(Some(store.clone()))), Some(factory));
+    grid.set_min_columns(1);
+    grid.set_max_columns(4);
+    grid.set_single_click_activate(true);
+    grid.add_css_class("app-grid");
+    // GtkGridView carries the "view" class, which paints the content-view
+    // background; tiles should sit on the page background like the front page.
+    grid.remove_css_class("view");
+    {
+        let app = app.clone();
+        grid.connect_activate(move |_, pos| {
+            if let Some(obj) = store.item(pos).and_downcast::<glib::BoxedAnyObject>() {
+                let p = obj.borrow::<Package>();
+                details::open(&app, p.source, &p.id);
+            }
+        });
+    }
+    let clamp = adw::ClampScrollable::new();
+    clamp.set_maximum_size(1100);
+    clamp.set_tightening_threshold(1000);
+    clamp.set_child(Some(&grid));
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scroll.set_child(Some(&clamp));
+
+    let header = adw::Clamp::new();
+    header.set_maximum_size(1100);
+    header.set_tightening_threshold(1000);
+    header.set_child(Some(&count));
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    b.append(&header);
+    b.append(&scroll);
+    b.upcast()
 }
 
 impl Explore {

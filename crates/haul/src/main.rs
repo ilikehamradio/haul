@@ -23,6 +23,7 @@ Commands:
   upgrade                 Update everything
   appimage <file>         Integrate an AppImage (Gear Lever compatible)
   appimage-source <id> [url]  Set or clear an AppImage update source (shared with Gear Lever)
+  category <id>           List a browse category with timings (e.g. development)
   toolkit                 Print which GUI toolkit would be used
   tray                    Start the tray icon
 ";
@@ -104,6 +105,18 @@ fn main() -> anyhow::Result<()> {
             let p = frontend_path("haul-tray").ok_or_else(|| anyhow::anyhow!("haul-tray is not installed"))?;
             let err = Command::new(p).exec();
             anyhow::bail!("failed to start haul-tray: {err}");
+        }
+        "category" => {
+            let e = engine();
+            let t = std::time::Instant::now();
+            e.load_catalog();
+            let loaded = t.elapsed();
+            let t = std::time::Instant::now();
+            let apps = e.category(rest.first().map(String::as_str).unwrap_or("development"));
+            eprintln!("{} apps (catalog {loaded:.2?}, category {:.2?})", apps.len(), t.elapsed());
+            let t = std::time::Instant::now();
+            let again = e.category(rest.first().map(String::as_str).unwrap_or("development"));
+            eprintln!("second call: {} apps in {:.2?}", again.len(), t.elapsed());
         }
         "toolkit" => println!("{:?} (XDG_CURRENT_DESKTOP={})", detect_toolkit(), std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()),
         "search" => {

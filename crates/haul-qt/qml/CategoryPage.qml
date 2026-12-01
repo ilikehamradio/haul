@@ -3,30 +3,64 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
+// Apps in one category. Main.openCategory loads the list before opening
+// the page, so it appears complete; the GridView only creates the cards
+// that are visible, which keeps large categories (400+ apps) instant.
 Kirigami.ScrollablePage {
     id: page
-    // Pages parked off-screen in single-column mode would show through the sidebar.
     titleDelegate: applicationWindow().breadcrumbs
     property string categoryId: ""
     property var apps: null
-    Component.onCompleted: applicationWindow().backend.loadCategory(categoryId)
+
+    // Fallback when opened without preloaded data.
+    Component.onCompleted: if (apps === null) applicationWindow().backend.loadCategory(categoryId)
     Connections {
         target: applicationWindow().backend
+        enabled: page.apps === null
         function onCategoryLoaded(id, json) { if (id === page.categoryId) page.apps = JSON.parse(json) }
     }
-    ColumnLayout {
-        QQC2.BusyIndicator { visible: page.apps === null; running: visible; Layout.alignment: Qt.AlignHCenter }
-        QQC2.Label { visible: page.apps !== null; text: page.apps ? page.apps.length + " applications" : ""; opacity: 0.7 }
-        Kirigami.CardsLayout {
-            // Same column widths in every grid, whatever the text length.
-            uniformCellWidths: true
-            uniformCellHeights: true
-            Layout.fillWidth: true
-            maximumColumns: 4
-            Repeater {
-                model: page.apps ? page.apps.slice(0, 400) : []
-                AppCard { pkg: modelData }
+
+    GridView {
+        id: grid
+        readonly property int columns: Math.max(1, Math.min(4, Math.floor(width / (Kirigami.Units.gridUnit * 16))))
+        // Page margins (a Flickable gets none from ScrollablePage); each cell
+        // carries the gap to its right/bottom neighbour.
+        leftMargin: Kirigami.Units.largeSpacing
+        topMargin: Kirigami.Units.largeSpacing
+        bottomMargin: Kirigami.Units.largeSpacing
+        cellWidth: Math.floor((width - leftMargin) / columns)
+        // Cards have a constant height by design; take it from the real cards.
+        property real cardHeight: Kirigami.Units.gridUnit * 6
+        cellHeight: cardHeight + Kirigami.Units.largeSpacing
+        model: page.apps || []
+        reuseItems: true
+
+        header: QQC2.Label {
+            width: grid.width
+            visible: page.apps !== null
+            text: page.apps ? page.apps.length + " applications" : ""
+            opacity: 0.7
+            bottomPadding: Kirigami.Units.largeSpacing
+        }
+
+        delegate: Item {
+            required property var modelData
+            width: grid.cellWidth
+            height: grid.cellHeight
+            AppCard {
+                anchors.fill: parent
+                anchors.rightMargin: Kirigami.Units.largeSpacing
+                anchors.bottomMargin: Kirigami.Units.largeSpacing
+                pkg: parent.modelData
+                onImplicitHeightChanged: if (implicitHeight > grid.cardHeight) grid.cardHeight = implicitHeight
+                Component.onCompleted: if (implicitHeight > grid.cardHeight) grid.cardHeight = implicitHeight
             }
+        }
+
+        QQC2.BusyIndicator {
+            anchors.centerIn: parent
+            visible: page.apps === null
+            running: visible
         }
     }
 }
