@@ -60,7 +60,9 @@ cargo test -p haul-core
 ## Installing
 
 ```sh
-sudo scripts/install.sh                      # into /usr
+scripts/install.sh                           # update (git pull), build and install into /usr;
+                                             # run it again any time to get updates. Asks for sudo only to install.
+scripts/install.sh --no-pull                 # build and install what is checked out
 DESTDIR=pkg PREFIX=/usr scripts/install.sh   # for packagers
 cd packaging/arch && makepkg -si             # Arch / Artix package
 
