@@ -10,7 +10,8 @@
 #
 # Each run: fast-forwards the checkout when it is clean and tracks a remote
 # branch, rebuilds (cargo skips unchanged code), replaces only the files
-# that changed, and restarts the tray if it was running. If the build
+# that changed (closing the tray and app first, then relaunching the
+# tray), and restarts nothing when already up to date. If the build
 # fails, the installed copy is left untouched.
 #
 # Packagers: DESTDIR=pkgdir PREFIX=/usr scripts/install.sh
@@ -114,70 +115,114 @@ fi
 
 # ------------------------------------------------------------ install
 say "Installing to $DESTDIR$PREFIX"
-changed=0
-changed_bins=""
 
-# Copy a file only when it differs; binaries are replaced atomically so
-# running programs keep working.
-put() {
-    mode=$1 src=$2 dst=$3
-    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then
+# Every installed file as "mode<TAB>source<TAB>destination".
+manifest() {
+    for b in haul haul-gtk haul-qt haul-tray; do
+        if [ -f "$T/$b" ]; then
+            printf '755\t%s\t%s\n' "$T/$b" "$DESTDIR$PREFIX/bin/$b"
+        elif [ "$b" != haul-qt ]; then
+            echo "error: $T/$b is missing; run without --no-build" >&2
+            exit 1
+        fi
+    done
+    # The helper path is fixed: the polkit policy refers to it.
+    printf '755\t%s\t%s\n' "$T/haul-helper" "$DESTDIR/usr/lib/haul/haul-helper"
+    printf '755\t%s\t%s\n' data/haul-sudo "$DESTDIR/usr/lib/haul/haul-sudo"
+    printf '644\t%s\t%s\n' data/polkit/org.haul.policy "$DESTDIR/usr/share/polkit-1/actions/org.haul.policy"
+    printf '644\t%s\t%s\n' data/applications/org.haul.Haul.desktop "$DESTDIR$PREFIX/share/applications/org.haul.Haul.desktop"
+    printf '644\t%s\t%s\n' data/haul-tray.desktop "$DESTDIR/etc/xdg/autostart/haul-tray.desktop"
+    printf '644\t%s\t%s\n' data/icons/hicolor/scalable/apps/haul.svg "$DESTDIR$PREFIX/share/icons/hicolor/scalable/apps/haul.svg"
+    for f in data/icons/hicolor/scalable/status/*.svg; do
+        printf '644\t%s\t%s\n' "$f" "$DESTDIR$PREFIX/share/icons/hicolor/scalable/status/$(basename "$f")"
+    done
+}
+
+# Pass 1: which files differ from what's installed?
+files=$(manifest) || exit 1
+pending=$(printf '%s\n' "$files" | while IFS="$(printf '\t')" read -r mode src dst; do
+    if [ ! -f "$dst" ] || ! cmp -s "$src" "$dst"; then printf '%s\t%s\t%s\n' "$mode" "$src" "$dst"; fi
+done)
+manage=no
+[ -z "$DESTDIR" ] && manage=yes
+
+running() { pgrep -u "$user_uid" -x "$1" >/dev/null 2>&1; }
+
+# Start the tray as the user. It only needs the session bus.
+start_tray() {
+    if [ ! -S "/run/user/$user_uid/bus" ]; then
+        note "No desktop session found for $user; the tray starts at your next login (or run: haul tray)."
         return 0
     fi
+    if [ "$(id -u)" -eq 0 ] && [ "$user" != root ]; then
+        sudo -u "$user" -H env XDG_RUNTIME_DIR="/run/user/$user_uid" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$user_uid/bus" \
+            setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
+    else
+        setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
+    fi
+    note "Started the tray icon."
+}
+
+# Autostart is on unless the user's override hides it.
+autostart_on() {
+    o="$user_home/.config/autostart/haul-tray.desktop"
+    ! { [ -f "$o" ] && grep -q '^Hidden=true' "$o"; }
+}
+
+if [ -z "$pending" ]; then
+    say "Everything is already up to date."
+    if [ "$manage" = yes ] && ! running haul-tray && autostart_on; then
+        start_tray
+    fi
+    exit 0
+fi
+
+tray_was_running=no
+app_was_running=no
+if [ "$manage" = yes ]; then
+    # Never interrupt an install/update Haul is performing as root.
+    if pgrep -x haul-helper >/dev/null 2>&1 || pgrep -f '/usr/lib/haul/haul-helper' >/dev/null 2>&1; then
+        echo "Haul is installing or updating software right now. Run this again when it has finished." >&2
+        exit 1
+    fi
+    running haul-tray && tray_was_running=yes
+    { running haul-gtk || running haul-qt; } && app_was_running=yes
+    if [ "$tray_was_running" = yes ] || [ "$app_was_running" = yes ]; then
+        say "Closing Haul"
+        for p in haul-tray haul-gtk haul-qt; do pkill -TERM -u "$user_uid" -x "$p" 2>/dev/null || true; done
+        i=0
+        while [ $i -lt 10 ] && { running haul-tray || running haul-gtk || running haul-qt; }; do
+            sleep 0.5; i=$((i + 1))
+        done
+        for p in haul-tray haul-gtk haul-qt; do pkill -KILL -u "$user_uid" -x "$p" 2>/dev/null || true; done
+    fi
+fi
+
+# Pass 2: install what changed (atomic replace; leaves no partial files).
+changed=0
+tab=$(printf '\t')
+while IFS="$tab" read -r mode src dst; do
+    [ -n "$dst" ] || continue
     mkdir -p "$(dirname "$dst")"
     install -m "$mode" "$src" "$dst.haul-new"
     mv -f "$dst.haul-new" "$dst"
     note "updated $dst"
     changed=$((changed + 1))
-    changed_bins="$changed_bins $(basename "$dst")"
-}
+done <<EOT
+$pending
+EOT
 
-for b in haul haul-gtk haul-qt haul-tray; do
-    if [ -f "$T/$b" ]; then
-        put 755 "$T/$b" "$DESTDIR$PREFIX/bin/$b"
-    elif [ "$b" != haul-qt ]; then
-        echo "error: $T/$b is missing; run without --no-build" >&2
-        exit 1
-    fi
-done
-# The helper path is fixed: the polkit policy refers to it.
-put 755 "$T/haul-helper" "$DESTDIR/usr/lib/haul/haul-helper"
-put 755 data/haul-sudo "$DESTDIR/usr/lib/haul/haul-sudo"
-put 644 data/polkit/org.haul.policy "$DESTDIR/usr/share/polkit-1/actions/org.haul.policy"
-put 644 data/applications/org.haul.Haul.desktop "$DESTDIR$PREFIX/share/applications/org.haul.Haul.desktop"
-put 644 data/haul-tray.desktop "$DESTDIR/etc/xdg/autostart/haul-tray.desktop"
-put 644 data/icons/hicolor/scalable/apps/haul.svg "$DESTDIR$PREFIX/share/icons/hicolor/scalable/apps/haul.svg"
-for f in data/icons/hicolor/scalable/status/*.svg; do
-    put 644 "$f" "$DESTDIR$PREFIX/share/icons/hicolor/scalable/status/$(basename "$f")"
-done
-
-if [ "$changed" -eq 0 ]; then
-    say "Everything is already up to date."
-    exit 0
-fi
-
-if [ -z "$DESTDIR" ] && command -v gtk-update-icon-cache >/dev/null; then
+if [ "$manage" = yes ] && command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" || true
 fi
 
-# Restart the tray if it was running and its binary changed. It only needs
-# the user's session bus, so it can be started from here.
-if [ -z "$DESTDIR" ] && echo "$changed_bins" | grep -qw haul-tray; then
-    if pgrep -u "$user_uid" -x haul-tray >/dev/null 2>&1; then
-        pkill -u "$user_uid" -x haul-tray || true
-        sleep 1
-        if [ -S "/run/user/$user_uid/bus" ]; then
-            sudo -u "$user" -H env \
-                XDG_RUNTIME_DIR="/run/user/$user_uid" \
-                DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$user_uid/bus" \
-                setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
-            note "Restarted the tray icon."
-        else
-            note "Stopped the old tray icon; it starts again at your next login (or run: haul tray)."
-        fi
+if [ "$manage" = yes ]; then
+    if [ "$tray_was_running" = yes ] || autostart_on; then
+        start_tray
     fi
-fi
-if [ -z "$DESTDIR" ] && pgrep -u "$user_uid" -x 'haul-gtk|haul-qt' >/dev/null 2>&1; then
-    note "Haul is open: restart it to use the new version."
+    if [ "$app_was_running" = yes ]; then
+        note "Haul was closed for the update; open it again from your application menu."
+    fi
 fi
 say "Haul installed ($changed file(s) updated)."
