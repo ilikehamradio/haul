@@ -114,6 +114,7 @@ Kirigami.ScrollablePage {
                     icon.width: Kirigami.Units.iconSizes.medium
                     icon.height: Kirigami.Units.iconSizes.medium
                     text: modelData.label
+                    down: pressed || applicationWindow().pendingCategory === modelData.id
                     onClicked: applicationWindow().openCategory(modelData.id, modelData.label)
                 }
             }

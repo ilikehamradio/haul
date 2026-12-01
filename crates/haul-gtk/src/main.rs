@@ -83,6 +83,7 @@ fn build_ui(gapp: &adw::Application) -> Rc<Ui> {
         stack: stack.clone(),
         banner: banner.clone(),
         busy: Cell::new(false),
+        loading_category: Cell::new(false),
         listeners: RefCell::new(Vec::new()),
     });
 

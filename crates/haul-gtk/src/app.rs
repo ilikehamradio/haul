@@ -28,6 +28,8 @@ pub struct App {
     pub stack: adw::ViewStack,
     pub banner: adw::Banner,
     pub busy: Cell<bool>,
+    /// A category is being loaded (ignore repeated clicks meanwhile).
+    pub loading_category: Cell<bool>,
     /// Called after every finished job so pages can reload.
     pub listeners: RefCell<Vec<Box<dyn Fn()>>>,
 }
