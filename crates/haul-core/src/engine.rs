@@ -652,7 +652,32 @@ impl Engine {
             Action::Remove => "Removing",
             Action::Update => "Updating",
         };
-        sink(Event::Status { text: format!("{text}…"), fraction: None });
+        let label = match tx.source {
+            Source::Native => "system packages",
+            Source::Aur => "AUR packages",
+            Source::Flatpak => "Flatpak apps",
+            Source::AppImage => "AppImages",
+        };
+        sink(Event::Status { text: format!("{text} {label}…"), fraction: None });
+        // Name the package being processed in the status line, whatever the tool.
+        let expected = match tx.action {
+            Action::Update => before
+                .updates
+                .iter()
+                .filter(|u| u.source == tx.source && (tx.ids.is_empty() || tx.ids.contains(&u.id)))
+                .count(),
+            _ => tx.ids.len(),
+        };
+        let progress = crate::progress::Progress::new(tx.action.clone(), expected);
+        let tracked = |e: Event| {
+            if let Event::Log(line) = &e
+                && let Some(status) = progress.line(line)
+            {
+                sink(status);
+            }
+            sink(e);
+        };
+        let sink: Sink = &tracked;
         let result = match tx.action {
             Action::Install => b.install(&tx.ids, sink),
             Action::Remove => b.remove(&tx.ids, sink),

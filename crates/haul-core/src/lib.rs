@@ -13,6 +13,7 @@ pub mod exec;
 pub mod http;
 pub mod icons;
 pub mod model;
+pub mod progress;
 pub mod reboot;
 pub mod status;
 pub mod util;
