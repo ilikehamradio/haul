@@ -18,6 +18,7 @@ fn main() {
     ]))
     .qt_module("Gui")
     .qt_module("Widgets")
+    .qt_module("Network")
     .qt_module("Quick")
     .qt_module("QuickControls2")
     .files(["src/backend.rs"])

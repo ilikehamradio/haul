@@ -42,6 +42,15 @@ Kirigami.ApplicationWindow {
         status = JSON.parse(backend.status())
         env = JSON.parse(backend.environment())
     }
+    // Called by the launcher when Haul is started again while running (e.g.
+    // from the tray): raise the window; switch section only when one was asked for.
+    function activateFromLauncher(page) {
+        if (root.visibility === Window.Minimized) root.showNormal()
+        root.show()
+        root.raise()
+        root.requestActivate()
+        if (["explore", "installed", "updates", "settings"].includes(page)) showSection(page)
+    }
     function closeLayers() {
         if (pageStack.layers.depth > 1) pageStack.layers.pop(pageStack.layers.get(0))
     }

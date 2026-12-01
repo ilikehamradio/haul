@@ -149,8 +149,9 @@ impl ksni::Tray for HaulTray {
         ksni::ToolTip { title: "Haul".into(), description: desc, icon_name: self.icon_name(), icon_pixmap: vec![] }
     }
 
+    /// Left click: open Haul on Explore, or on Updates when updates are known.
     fn activate(&mut self, _x: i32, _y: i32) {
-        open_gui(Some("updates"));
+        open_gui(if self.status.updates.is_empty() { None } else { Some("updates") });
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {

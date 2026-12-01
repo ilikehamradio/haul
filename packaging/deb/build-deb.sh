@@ -35,7 +35,7 @@ haul)
     ;;
 haul-qt)
     install -Dm755 "$T/haul-qt" "$stage/usr/bin/haul-qt"
-    depends="haul (>= ${version%%+*}), libc6, libqt6widgets6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-dialogs, qml6-module-qtqml-workerscript, qml6-module-qtquick-templates"
+    depends="haul (>= ${version%%+*}), libc6, libqt6widgets6, libqt6network6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-dialogs, qml6-module-qtqml-workerscript, qml6-module-qtquick-templates"
     recommends="qml6-module-org-kde-qqc2desktopstyle"
     suggests=""
     desc="Qt 6 / Kirigami interface for the Haul software manager
