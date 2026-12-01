@@ -16,6 +16,8 @@ pub enum Job {
     CleanCache,
     RemoveOrphans,
     AppImage(PathBuf),
+    /// Snapshot mode only: fake progress for rendering the dialog.
+    Demo,
 }
 
 pub struct App {
@@ -82,10 +84,10 @@ impl App {
         hb.set_show_end_title_buttons(false);
         tv.add_top_bar(&hb);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        body.set_margin_top(12);
-        body.set_margin_bottom(18);
-        body.set_margin_start(18);
-        body.set_margin_end(18);
+        body.set_margin_top(6);
+        body.set_margin_bottom(24);
+        body.set_margin_start(24);
+        body.set_margin_end(24);
         let status = gtk::Label::new(Some("Starting…"));
         status.set_xalign(0.0);
         status.add_css_class("heading");
@@ -152,6 +154,7 @@ impl App {
                 Job::CleanCache => engine.clean_cache(&sink),
                 Job::RemoveOrphans => engine.remove_orphans(&sink),
                 Job::AppImage(p) => engine.install_appimage(&p, &sink).map(|_| ()),
+                Job::Demo => haul_core::util::demo_job(&sink),
             };
             *result2.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
             // Dropping the sender (with `sink`) ends the receive loop.
@@ -283,6 +286,7 @@ impl App {
                 buttons.set_margin_top(12);
                 buttons.set_margin_bottom(12);
                 buttons.set_margin_end(12);
+                buttons.set_margin_start(12);
                 let cancel = gtk::Button::with_label("Cancel");
                 let ok = gtk::Button::with_label("Build and Install");
                 ok.add_css_class("suggested-action");

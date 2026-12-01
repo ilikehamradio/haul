@@ -72,3 +72,9 @@ pub fn encode(s: &str) -> String {
     }
     out
 }
+
+/// `Content-Length` of a URL from a HEAD request (None when not reported).
+pub fn content_length(url: &str) -> Result<Option<u64>> {
+    let resp = agent().head(url).call().with_context(|| format!("HEAD {url}"))?;
+    Ok(resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()))
+}

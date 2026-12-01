@@ -17,4 +17,8 @@ tar = "0.4"
 quick-xml = "0.42"
 ureq = { version = "3", features = ["json"] }
 sha1 = "0.11"
+sha2 = "0.11"
+md-5 = "0.11"
+jxl-oxide = { version = "0.12", default-features = false }
+png = "0.18"
 regex = "1"

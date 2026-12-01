@@ -160,7 +160,7 @@ Kirigami.ScrollablePage {
         }
 
         // ---------------------------------------------------------- Tray
-        Item { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Tray icon" }
+        Item { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Tray Icon" }
         QQC2.CheckBox {
             text: "Start the tray icon when I log in"
             checked: page.cfg.tray.autostart
@@ -173,7 +173,7 @@ Kirigami.ScrollablePage {
         }
 
         // ------------------------------------------------ System packages
-        Item { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "System packages (" + page.env.nativeTool + ")" }
+        Item { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "System Packages (" + page.env.nativeTool + ")" }
         QQC2.CheckBox {
             visible: page.arch
             text: "Upgrade the system when installing (pacman -Syu, recommended)"
@@ -254,7 +254,14 @@ Kirigami.ScrollablePage {
             checked: page.cfg.appimage.enabled
             onToggled: page.set("appimage.enabled", checked)
         }
+        QQC2.CheckBox {
+            id: followGearLever
+            text: "Use Gear Lever’s folder (" + page.env.gearleverFolder + ")"
+            checked: page.cfg.appimage.follow_gearlever_folder
+            onToggled: page.set("appimage.follow_gearlever_folder", checked)
+        }
         RowLayout {
+            enabled: !followGearLever.checked
             Kirigami.FormData.label: "AppImage folder:"
             QQC2.TextField {
                 id: dirField
@@ -284,13 +291,13 @@ Kirigami.ScrollablePage {
             QQC2.Button {
                 text: "Remove"
                 enabled: !page.arch || page.orphans.length > 0
-                onClicked: applicationWindow().job.start("Removing orphaned packages", "remove-orphans", "native", "", () => applicationWindow().backend.loadOrphans())
+                onClicked: applicationWindow().job.start("Removing Orphaned Packages", "remove-orphans", "native", "", () => applicationWindow().backend.loadOrphans())
             }
         }
         QQC2.Button {
             Kirigami.FormData.label: "Package cache:"
             text: "Clean"
-            onClicked: applicationWindow().job.start("Cleaning caches", "clean-cache", "native", "", () => {})
+            onClicked: applicationWindow().job.start("Cleaning Caches", "clean-cache", "native", "", () => {})
         }
         QQC2.Label {
             Kirigami.FormData.label: "System:"

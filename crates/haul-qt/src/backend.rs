@@ -299,6 +299,8 @@ impl qobject::Backend {
                 "clean-cache" => e.clean_cache(&sink),
                 "remove-orphans" => e.remove_orphans(&sink),
                 "appimage" => e.install_appimage(&PathBuf::from(&id), &sink).map(|_| ()),
+                // Snapshot mode only (renders the progress dialog).
+                "demo" if std::env::var_os("HAUL_SNAPSHOT").is_some() => haul_core::util::demo_job(&sink),
                 other => Err(anyhow::anyhow!("unknown operation {other}")),
             };
             let (ok, msg) = match r {
@@ -329,6 +331,7 @@ impl qobject::Backend {
                 "appstreamPackage": e.appstream_data_package(),
                 "sources": e.enabled_sources().iter().map(|s| json!({"id": s.as_str(), "label": s.label()})).collect::<Vec<_>>(),
                 "reboot": e.reboot_required(),
+                "gearleverFolder": haul_core::gearlever::default_folder().display().to_string(),
             })
             .to_string(),
         )

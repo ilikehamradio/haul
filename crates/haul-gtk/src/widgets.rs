@@ -85,11 +85,11 @@ pub fn installed_badge() -> gtk::Label {
 
 /// Square-ish card for grids (front page, categories).
 pub fn app_tile(p: &Package) -> gtk::Widget {
-    let b = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     b.add_css_class("card");
     b.add_css_class("app-tile");
     b.append(&icon_image(&p.icon, 64));
-    let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 6);
     text.set_valign(gtk::Align::Center);
     text.set_hexpand(true);
     let name = gtk::Label::new(Some(&p.name));
@@ -198,7 +198,7 @@ pub fn banner_class(name: &str) -> String {
 }
 
 pub const CSS: &str = r#"
-.app-tile { padding: 14px; transition: background 150ms; }
+.app-tile { padding: 12px; transition: background 150ms; }
 .app-tile:hover { background-color: alpha(@accent_bg_color, 0.08); }
 flowboxchild { padding: 0; border-radius: 12px; }
 .badge { font-size: 0.78em; font-weight: 600; padding: 1px 8px; border-radius: 99px; }
@@ -209,7 +209,7 @@ flowboxchild { padding: 0; border-radius: 12px; }
 .badge-appimage { background: alpha(#e66100, 0.35); }
 .badge-installed { background: alpha(#2ec27e, 0.35); }
 .badge-reboot { background: alpha(#e01b24, 0.38); }
-.featured { border-radius: 18px; padding: 28px 36px; min-height: 180px; color: white; }
+.featured { border-radius: 18px; padding: 24px 36px; min-height: 180px; color: white; }
 .featured .title-1 { color: white; }
 .featured .summary { color: alpha(white, 0.88); font-size: 1.15em; }
 .banner-0 { background: linear-gradient(120deg, #1c71d8, #613583); }
@@ -218,9 +218,9 @@ flowboxchild { padding: 0; border-radius: 12px; }
 .banner-3 { background: linear-gradient(120deg, #613583, #a51d2d); }
 .banner-4 { background: linear-gradient(120deg, #1a5fb4, #26a269); }
 .banner-5 { background: linear-gradient(120deg, #2d4a6b, #1c71d8); }
-.category-button { padding: 14px 18px; border-radius: 12px; }
-.category-button image { margin-right: 8px; }
+.category-button { padding: 12px 18px; border-radius: 12px; }
+.category-button image { margin-right: 6px; }
 .screenshot { border-radius: 12px; }
-.log-view { font-family: monospace; font-size: 0.9em; padding: 8px; }
+.log-view { font-family: monospace; font-size: 0.9em; padding: 12px; }
 .details-header { padding: 6px 0 12px 0; }
 "#;

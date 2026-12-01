@@ -92,7 +92,7 @@ pub fn show(app: &Rc<App>) {
     p.set_title("General");
     p.set_icon_name(Some("preferences-system-symbolic"));
     let g = group(&p, "Appearance", "");
-    combo(&g, &cfg, "Interface toolkit", "Which front-end “haul” starts. Takes effect the next time Haul starts.",
+    combo(&g, &cfg, "Interface Toolkit", "Which front-end “haul” starts. Takes effect the next time Haul starts.",
         &["Automatic (match desktop)", "GTK / libadwaita", "Qt / Kirigami"],
         |c| match c.general.toolkit { Toolkit::Auto => 0, Toolkit::Gtk => 1, Toolkit::Qt => 2 },
         |c, v| c.general.toolkit = match v { 1 => Toolkit::Gtk, 2 => Toolkit::Qt, _ => Toolkit::Auto });
@@ -101,15 +101,15 @@ pub fn show(app: &Rc<App>) {
         |c, v| c.general.color_scheme = match v { 1 => ColorScheme::Light, 2 => ColorScheme::Dark, _ => ColorScheme::System });
     scheme.connect_selected_notify(|r| apply_color_scheme(match r.selected() { 1 => ColorScheme::Light, 2 => ColorScheme::Dark, _ => ColorScheme::System }));
     let g = group(&p, "Browsing", "");
-    switch(&g, &cfg, "Show only applications", "Hide libraries and other packages in search results by default",
+    switch(&g, &cfg, "Show Only Applications", "Hide libraries and other packages in search results by default",
         |c| c.general.apps_only, |c, v| c.general.apps_only = v);
-    combo(&g, &cfg, "Preferred source", "Shown first when an application is available from several sources",
+    combo(&g, &cfg, "Preferred Source", "Shown first when an application is available from several sources",
         &["System package", "Flatpak"],
         |c| match c.general.preferred_source { PreferredSource::Native => 0, PreferredSource::Flatpak => 1 },
         |c, v| c.general.preferred_source = if v == 1 { PreferredSource::Flatpak } else { PreferredSource::Native });
-    switch(&g, &cfg, "Load screenshots", "Download screenshots on the details page",
+    switch(&g, &cfg, "Load Screenshots", "Download screenshots on the details page",
         |c| c.general.load_screenshots, |c, v| c.general.load_screenshots = v);
-    spin(&g, &cfg, "Maximum search results", "Per source", 50.0, 2000.0, 50.0, 0,
+    spin(&g, &cfg, "Maximum Search Results", "Per source", 50.0, 2000.0, 50.0, 0,
         |c| c.general.max_results as f64, |c, v| c.general.max_results = v as usize);
     dialog.add(&p);
 
@@ -117,37 +117,37 @@ pub fn show(app: &Rc<App>) {
     let p = adw::PreferencesPage::new();
     p.set_title("Updates");
     p.set_icon_name(Some("software-update-available-symbolic"));
-    let g = group(&p, "Automatic checks", "Performed by the tray icon in the background");
-    switch(&g, &cfg, "Check for updates automatically", "", |c| c.updates.check_automatically, |c, v| c.updates.check_automatically = v);
-    spin(&g, &cfg, "Check every (hours)", "", 0.5, 168.0, 0.5, 1,
+    let g = group(&p, "Automatic Checks", "Performed by the tray icon in the background");
+    switch(&g, &cfg, "Check for Updates Automatically", "", |c| c.updates.check_automatically, |c, v| c.updates.check_automatically = v);
+    spin(&g, &cfg, "Check Every (Hours)", "", 0.5, 168.0, 0.5, 1,
         |c| c.updates.check_interval_hours, |c, v| c.updates.check_interval_hours = v);
-    spin(&g, &cfg, "Delay after login (minutes)", "Wait before the first check so login stays fast", 0.0, 60.0, 1.0, 0,
+    spin(&g, &cfg, "Delay After Login (Minutes)", "Wait before the first check so login stays fast", 0.0, 60.0, 1.0, 0,
         |c| c.updates.startup_delay_minutes as f64, |c, v| c.updates.startup_delay_minutes = v as u32);
-    let g = group(&p, "Sources to check", "");
+    let g = group(&p, "Sources to Check", "");
     if family == Family::Arch {
-        switch(&g, &cfg, "AUR packages", "", |c| c.updates.check_aur, |c, v| c.updates.check_aur = v);
-        switch(&g, &cfg, "AUR development packages (-git)", "Slower: asks paru to check upstream repositories",
+        switch(&g, &cfg, "AUR Packages", "", |c| c.updates.check_aur, |c, v| c.updates.check_aur = v);
+        switch(&g, &cfg, "AUR Development Packages (-git)", "Slower: asks paru to check upstream repositories",
             |c| c.updates.check_aur_devel, |c, v| c.updates.check_aur_devel = v);
     }
-    switch(&g, &cfg, "Flatpak applications and runtimes", "", |c| c.updates.check_flatpak, |c, v| c.updates.check_flatpak = v);
+    switch(&g, &cfg, "Flatpak Applications and Runtimes", "", |c| c.updates.check_flatpak, |c, v| c.updates.check_flatpak = v);
     switch(&g, &cfg, "AppImages", "Uses the update information embedded in each AppImage", |c| c.updates.check_appimage, |c, v| c.updates.check_appimage = v);
     let g = group(&p, "Notifications", "");
-    switch(&g, &cfg, "Notify when updates are available", "", |c| c.updates.notify, |c, v| c.updates.notify = v);
-    switch(&g, &cfg, "Only notify about new updates", "Stay quiet when the list did not change since the last check",
+    switch(&g, &cfg, "Notify When Updates Are Available", "", |c| c.updates.notify, |c, v| c.updates.notify = v);
+    switch(&g, &cfg, "Only Notify About New Updates", "Stay quiet when the list did not change since the last check",
         |c| c.updates.notify_only_on_change, |c, v| c.updates.notify_only_on_change = v);
-    switch(&g, &cfg, "Tell me when a restart is recommended", "After kernel, init, driver or C library updates",
+    switch(&g, &cfg, "Tell Me When a Restart Is Recommended", "After kernel, init, driver or C library updates",
         |c| c.updates.reboot_notifications, |c, v| c.updates.reboot_notifications = v);
-    let g = group(&p, "Restart detection", "Packages whose update means a restart is recommended. Separate with spaces; * matches anything.");
+    let g = group(&p, "Restart Detection", "Packages whose update means a restart is recommended. Separate with spaces; * matches anything.");
     entry(&g, &cfg, "Packages", |c| c.updates.reboot_packages.join(" "),
         |c, v| c.updates.reboot_packages = v.split_whitespace().map(String::from).collect());
     if family == Family::Suse {
         let g = group(&p, "openSUSE", "");
-        switch(&g, &cfg, "Use distribution upgrade (zypper dup)", "Recommended on Tumbleweed",
+        switch(&g, &cfg, "Use Distribution Upgrade (zypper dup)", "Recommended on Tumbleweed",
             |c| c.updates.zypper_dist_upgrade, |c, v| c.updates.zypper_dist_upgrade = v);
     }
-    let g = group(&p, "Tray icon", "");
-    switch(&g, &cfg, "Start the tray icon when I log in", "", |c| c.tray.autostart, |c, v| c.tray.autostart = v);
-    switch(&g, &cfg, "Hide the icon while up to date", "The icon stays available in the system tray overflow",
+    let g = group(&p, "Tray Icon", "");
+    switch(&g, &cfg, "Start the Tray Icon When I Log In", "", |c| c.tray.autostart, |c, v| c.tray.autostart = v);
+    switch(&g, &cfg, "Hide the Icon While up to Date", "The icon stays available in the system tray overflow",
         |c| c.tray.hide_when_up_to_date, |c, v| c.tray.hide_when_up_to_date = v);
     dialog.add(&p);
 
@@ -155,43 +155,43 @@ pub fn show(app: &Rc<App>) {
     let p = adw::PreferencesPage::new();
     p.set_title("Sources");
     p.set_icon_name(Some("system-software-install-symbolic"));
-    let g = group(&p, &format!("System packages ({})", app.engine.distro.native_tool()), &app.engine.distro.pretty_name);
+    let g = group(&p, &format!("System Packages ({})", app.engine.distro.native_tool()), &app.engine.distro.pretty_name);
     if family == Family::Arch {
-        switch(&g, &cfg, "Upgrade the system when installing", "Installs with pacman -Syu so new packages never cause a partial upgrade (recommended)",
+        switch(&g, &cfg, "Upgrade the System When Installing", "Installs with pacman -Syu so new packages never cause a partial upgrade (recommended)",
             |c| c.native.sysupgrade_on_install, |c, v| c.native.sysupgrade_on_install = v);
-        switch(&g, &cfg, "Remove unneeded dependencies", "Remove with pacman -Rns",
+        switch(&g, &cfg, "Remove Unneeded Dependencies", "Remove with pacman -Rns",
             |c| c.native.remove_recursive, |c, v| c.native.remove_recursive = v);
-        spin(&g, &cfg, "Cached versions to keep", "Used when cleaning the package cache", 0.0, 10.0, 1.0, 0,
+        spin(&g, &cfg, "Cached Versions to Keep", "Used when cleaning the package cache", 0.0, 10.0, 1.0, 0,
             |c| c.native.cache_keep_versions as f64, |c, v| c.native.cache_keep_versions = v as u32);
     } else {
-        switch(&g, &cfg, "Remove unneeded dependencies", "Run autoremove after removing software",
+        switch(&g, &cfg, "Remove Unneeded Dependencies", "Run autoremove after removing software",
             |c| c.native.autoremove, |c, v| c.native.autoremove = v);
     }
     if family == Family::Arch {
         let g = group(&p, "Arch User Repository", "Packages are built from source with paru");
         if !app.engine.paru_available() {
             let r = adw::ActionRow::new();
-            r.set_title("paru is not installed");
+            r.set_title("paru Is Not Installed");
             r.set_subtitle("Install paru to build packages from the AUR");
             r.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
             g.add(&r);
         }
-        switch(&g, &cfg, "Enable AUR support", "", |c| c.aur.enabled, |c, v| c.aur.enabled = v);
-        switch(&g, &cfg, "Review PKGBUILD before building", "", |c| c.aur.review_pkgbuild, |c, v| c.aur.review_pkgbuild = v);
-        entry(&g, &cfg, "Extra paru options", |c| c.aur.paru_flags.join(" "),
+        switch(&g, &cfg, "Enable AUR Support", "", |c| c.aur.enabled, |c, v| c.aur.enabled = v);
+        switch(&g, &cfg, "Review PKGBUILD Before Building", "", |c| c.aur.review_pkgbuild, |c, v| c.aur.review_pkgbuild = v);
+        entry(&g, &cfg, "Extra paru Options", |c| c.aur.paru_flags.join(" "),
             |c, v| c.aur.paru_flags = v.split_whitespace().map(String::from).collect());
-        entry(&g, &cfg, "Elevation program for paru", |c| c.aur.sudo_program.clone(), |c, v| c.aur.sudo_program = v);
+        entry(&g, &cfg, "Elevation Program for paru", |c| c.aur.sudo_program.clone(), |c, v| c.aur.sudo_program = v);
     }
     let g = group(&p, "Flatpak", "");
-    switch(&g, &cfg, "Enable Flatpak support", "", |c| c.flatpak.enabled, |c, v| c.flatpak.enabled = v);
-    combo(&g, &cfg, "Install for", "", &["All users (system)", "Only me (user)"],
+    switch(&g, &cfg, "Enable Flatpak Support", "", |c| c.flatpak.enabled, |c, v| c.flatpak.enabled = v);
+    combo(&g, &cfg, "Install For", "", &["All users (system)", "Only me (user)"],
         |c| match c.flatpak.default_scope { FlatpakScope::System => 0, FlatpakScope::User => 1 },
         |c, v| c.flatpak.default_scope = if v == 1 { FlatpakScope::User } else { FlatpakScope::System });
     let remotes = Flatpak::remotes();
     if remotes.len() > 1 {
         let strs: Vec<&str> = remotes.iter().map(String::as_str).collect();
         let r = adw::ComboRow::new();
-        r.set_title("Default remote");
+        r.set_title("Default Remote");
         r.set_model(Some(&gtk::StringList::new(&strs)));
         let cur = cfg.borrow().flatpak.default_remote.clone();
         r.set_selected(remotes.iter().position(|x| *x == cur).unwrap_or(0) as u32);
@@ -203,10 +203,14 @@ pub fn show(app: &Rc<App>) {
         });
         g.add(&r);
     }
-    let g = group(&p, "AppImage", "AppImages are kept in one folder and added to the application menu");
-    switch(&g, &cfg, "Enable AppImage support", "", |c| c.appimage.enabled, |c, v| c.appimage.enabled = v);
+    let g = group(&p, "AppImage", "AppImages are integrated the same way as Gear Lever does, so both apps manage the same AppImages");
+    switch(&g, &cfg, "Enable AppImage Support", "", |c| c.appimage.enabled, |c, v| c.appimage.enabled = v);
+    let follow = switch(&g, &cfg, "Use Gear Lever’s Folder",
+        &format!("Currently {}", haul_core::gearlever::default_folder().display()),
+        |c| c.appimage.follow_gearlever_folder, |c, v| c.appimage.follow_gearlever_folder = v);
     let dir_row = adw::ActionRow::new();
-    dir_row.set_title("AppImage folder");
+    follow.bind_property("active", &dir_row, "sensitive").invert_boolean().sync_create().build();
+    dir_row.set_title("AppImage Folder");
     dir_row.set_use_markup(false);
     dir_row.set_subtitle(&cfg.borrow().appimage.directory.display().to_string());
     let pick = gtk::Button::from_icon_name("folder-open-symbolic");
@@ -216,7 +220,7 @@ pub fn show(app: &Rc<App>) {
         let (cfg2, row, win) = (cfg.clone(), dir_row.clone(), app.window.clone());
         pick.connect_clicked(move |_| {
             let d = gtk::FileDialog::new();
-            d.set_title("Choose the AppImage folder");
+            d.set_title("Choose the AppImage Folder");
             let (cfg3, row2) = (cfg2.clone(), row.clone());
             d.select_folder(Some(&win), None::<&gio::Cancellable>, move |res| {
                 if let Some(path) = res.ok().and_then(|f| f.path()) {
@@ -228,9 +232,9 @@ pub fn show(app: &Rc<App>) {
     }
     dir_row.add_suffix(&pick);
     g.add(&dir_row);
-    switch(&g, &cfg, "Move files into the folder", "Otherwise the AppImage is copied",
+    switch(&g, &cfg, "Move Files Into the Folder", "Otherwise the AppImage is copied",
         |c| c.appimage.move_on_install, |c, v| c.appimage.move_on_install = v);
-    switch(&g, &cfg, "Allow self-extraction", "Run the AppImage to read its icon when unsquashfs cannot (runs code from the file)",
+    switch(&g, &cfg, "Allow Self-Extraction", "Run the AppImage to read its icon when unsquashfs cannot (runs code from the file)",
         |c| c.appimage.allow_self_extract, |c, v| c.appimage.allow_self_extract = v);
     dialog.add(&p);
 
@@ -238,7 +242,7 @@ pub fn show(app: &Rc<App>) {
     let p = adw::PreferencesPage::new();
     p.set_title("Maintenance");
     p.set_icon_name(Some("applications-system-symbolic"));
-    let g = group(&p, "Clean up", "");
+    let g = group(&p, "Clean Up", "");
     let action_row = |title: &str, sub: &str, label: &str| {
         let r = adw::ActionRow::new();
         r.set_title(title);
@@ -250,23 +254,23 @@ pub fn show(app: &Rc<App>) {
         (r, b)
     };
     if family == Family::Arch {
-        let (row, b) = action_row("Remove orphaned packages", "Dependencies that nothing needs any more", "Remove");
+        let (row, b) = action_row("Remove Orphaned Packages", "Dependencies that nothing needs any more", "Remove");
         let engine = app.engine.clone();
         let row2 = row.clone();
         App::spawn(move || engine.orphans(), move |o| {
             row2.set_subtitle(&if o.is_empty() { "No orphaned packages".to_string() } else { format!("{} orphaned packages: {}", o.len(), o.join(", ")) });
         });
         let a = app.clone();
-        b.connect_clicked(move |_| a.run_job("Removing orphaned packages", Job::RemoveOrphans, || {}));
+        b.connect_clicked(move |_| a.run_job("Removing Orphaned Packages", Job::RemoveOrphans, || {}));
     } else if matches!(family, Family::Debian | Family::Fedora) {
-        let (_, b) = action_row("Remove unneeded packages", "autoremove", "Remove");
+        let (_, b) = action_row("Remove Unneeded Packages", "autoremove", "Remove");
         let a = app.clone();
-        b.connect_clicked(move |_| a.run_job("Removing unneeded packages", Job::RemoveOrphans, || {}));
+        b.connect_clicked(move |_| a.run_job("Removing Unneeded Packages", Job::RemoveOrphans, || {}));
     }
-    let (_, b) = action_row("Clean package cache", "Also removes unused Flatpak runtimes", "Clean");
+    let (_, b) = action_row("Clean Package Cache", "Also removes unused Flatpak runtimes", "Clean");
     let a = app.clone();
-    b.connect_clicked(move |_| a.run_job("Cleaning caches", Job::CleanCache, || {}));
-    let g2 = group(&p, "About this system", "");
+    b.connect_clicked(move |_| a.run_job("Cleaning Caches", Job::CleanCache, || {}));
+    let g2 = group(&p, "About This System", "");
     let info = adw::ActionRow::new();
     info.set_title(&app.engine.distro.pretty_name);
     let srcs: Vec<&str> = app.engine.enabled_sources().iter().map(|s| s.label()).collect();

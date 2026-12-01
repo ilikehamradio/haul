@@ -191,7 +191,7 @@ fn build_ui(gapp: &adw::Application) -> Rc<Ui> {
             if let Some(pkg) = a.engine.appstream_data_package() {
                 let tx = Transaction { source: Source::Native, action: Action::Install, ids: vec![pkg.to_string()] };
                 let a2 = a.clone();
-                a.run_job("Installing application data", Job::Tx(tx), move || {
+                a.run_job("Installing Application Data", Job::Tx(tx), move || {
                     let e = a2.engine.clone();
                     let a3 = a2.clone();
                     App::spawn(move || e.reload_catalog(), move |_| a3.toast("Application catalog reloaded"));
@@ -233,6 +233,9 @@ fn snapshot_for_debugging(app: &Rc<App>, explore: &Rc<explore::Explore>) {
     if let Ok(p) = std::env::var("HAUL_SNAPSHOT_PAGE") {
         app.stack.set_visible_child_name(&p);
     }
+    if let Ok(title) = std::env::var("HAUL_SNAPSHOT_JOB") {
+        app.run_job(&title, app::Job::Demo, || {});
+    }
     if let Ok(q) = std::env::var("HAUL_SNAPSHOT_SEARCH") {
         explore.search(app, q);
     }
@@ -241,6 +244,9 @@ fn snapshot_for_debugging(app: &Rc<App>, explore: &Rc<explore::Explore>) {
             && let Some(src) = Source::parse(s) {
                 details::open(app, src, id);
             }
+    if let Some((w, h)) = std::env::var("HAUL_SNAPSHOT_SIZE").ok().and_then(|s| { let (w, h) = s.split_once('x')?; Some((w.parse().ok()?, h.parse().ok()?)) }) {
+        app.window.set_default_size(w, h);
+    }
     let delay = std::env::var("HAUL_SNAPSHOT_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(5);
     let window = app.window.clone();
     glib::timeout_add_seconds_local_once(delay, move || {

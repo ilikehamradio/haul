@@ -37,7 +37,7 @@ pub fn build(app: &Rc<App>) -> Rc<Installed> {
     content.set_margin_bottom(24);
     content.set_margin_start(12);
     content.set_margin_end(12);
-    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let filter = gtk::SearchEntry::new();
     filter.set_placeholder_text(Some("Filter installed software"));
     filter.set_hexpand(true);

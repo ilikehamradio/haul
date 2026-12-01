@@ -109,10 +109,10 @@ impl Updates {
             s.set_vexpand(true);
             if st.checked_at == 0 {
                 s.set_icon_name(Some("software-update-available-symbolic"));
-                s.set_title("Updates have not been checked yet");
+                s.set_title("Updates Have Not Been Checked Yet");
             } else {
                 s.set_icon_name(Some("emblem-ok-symbolic"));
-                s.set_title("Your system is up to date");
+                s.set_title("Your System Is up to Date");
                 s.set_description(Some(&format!("Last checked {}", relative_time(st.checked_at))));
             }
             let b = check_btn();
@@ -156,7 +156,7 @@ impl Updates {
         all.set_valign(gtk::Align::Center);
         {
             let a = app.clone();
-            all.connect_clicked(move |_| a.run_job("Updating everything", Job::UpdateAll, || {}));
+            all.connect_clicked(move |_| a.run_job("Updating Everything", Job::UpdateAll, || {}));
         }
         head.append(&all);
         body.append(&head);
@@ -165,7 +165,7 @@ impl Updates {
         if !reboot.is_empty() {
             let note = adw::ActionRow::new();
             note.set_use_markup(false);
-            note.set_title("A restart will be recommended after updating");
+            note.set_title("A Restart Will Be Recommended After Updating");
             note.set_subtitle(&reboot.join(", "));
             note.add_prefix(&gtk::Image::from_icon_name("system-reboot-symbolic"));
             let lb = gtk::ListBox::new();

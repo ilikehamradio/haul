@@ -41,7 +41,7 @@ Kirigami.ScrollablePage {
             text: "Update All"
             icon.name: "system-software-update"
             enabled: !page.checking && page.st.updates.length > 0
-            onTriggered: applicationWindow().job.start("Updating everything", "update-all", "", "", () => {})
+            onTriggered: applicationWindow().job.start("Updating Everything", "update-all", "", "", () => {})
         }
     ]
 

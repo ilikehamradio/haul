@@ -10,6 +10,7 @@ Kirigami.ApplicationWindow {
 
     property string startPage: ""
     property string startDetails: ""
+    property string startJob: ""
     property string startSearch: ""
     readonly property Backend backend: Backend {}
     property var env: JSON.parse(backend.environment())
@@ -191,6 +192,7 @@ Kirigami.ApplicationWindow {
         property var onConfirm: null
         property string text: "Loading…"
         title: "Review PKGBUILD — " + base
+        padding: Kirigami.Units.largeSpacing
         preferredWidth: Kirigami.Units.gridUnit * 40
         preferredHeight: Kirigami.Units.gridUnit * 30
         function open(b, confirm) {
@@ -210,6 +212,7 @@ Kirigami.ApplicationWindow {
             }
         ]
         ColumnLayout {
+            spacing: Kirigami.Units.largeSpacing
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 visible: true
@@ -254,7 +257,7 @@ Kirigami.ApplicationWindow {
             Kirigami.Action {
                 visible: root.env.reboot === null
                 text: "Install"
-                onTriggered: job.start("Installing application data", "install", "native", root.env.appstreamPackage, () => root.refreshStatus())
+                onTriggered: job.start("Installing Application Data", "install", "native", root.env.appstreamPackage, () => root.refreshStatus())
             }
         ]
     }
@@ -271,6 +274,7 @@ Kirigami.ApplicationWindow {
         if (startPage === "updates" || startPage === "installed" || startPage === "settings") showSection(startPage)
         else showSection("explore")
         if (startSearch !== "") search(startSearch)
+        if (startJob !== "") job.start(startJob, "demo", "", "", () => {})
         if (startDetails.indexOf(":") > 0) openDetails(startDetails.split(":")[0], startDetails.split(":").slice(1).join(":"))
     }
 }

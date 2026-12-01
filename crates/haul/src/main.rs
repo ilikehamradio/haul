@@ -19,8 +19,10 @@ Commands:
   status                  Show the last update check result
   install <source> <id>…  Install packages
   remove <source> <id>…   Remove packages
+  update <source> [id…]  Update one source (all of it when no ids)
   upgrade                 Update everything
-  appimage <file>         Integrate an AppImage
+  appimage <file>         Integrate an AppImage (Gear Lever compatible)
+  appimage-source <id> [url]  Set or clear an AppImage update source (shared with Gear Lever)
   toolkit                 Print which GUI toolkit would be used
   tray                    Start the tray icon
 ";
@@ -151,6 +153,10 @@ fn main() -> anyhow::Result<()> {
                 println!("reboot recommended: {r}");
             }
         }
+        "update" => {
+            let tx = Transaction { source: source_arg(rest.first())?, action: Action::Update, ids: rest[1..].to_vec() };
+            engine().run(&tx, cli_sink())?;
+        }
         "install" | "remove" => {
             let tx = Transaction {
                 source: source_arg(rest.first())?,
@@ -160,6 +166,11 @@ fn main() -> anyhow::Result<()> {
             engine().run(&tx, cli_sink())?;
         }
         "upgrade" => engine().update_all(cli_sink())?,
+        "appimage-source" => {
+            let id = rest.first().ok_or_else(|| anyhow::anyhow!("usage: haul appimage-source <id> [url]"))?;
+            engine().set_appimage_update_source(id, rest.get(1).cloned())?;
+            println!("{}", if rest.len() > 1 { "Update source saved" } else { "Update source cleared (embedded information is used)" });
+        }
         "appimage" => {
             let p = engine().install_appimage(&PathBuf::from(rest.first().ok_or_else(|| anyhow::anyhow!("file required"))?), cli_sink())?;
             println!("{}", format!("Integrated {} {}", p.name, p.version).trim_end());

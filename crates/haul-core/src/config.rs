@@ -202,6 +202,9 @@ pub struct AppImageConfig {
     pub directory: PathBuf,
     /// Move the file into `directory` (true) or copy it (false).
     pub move_on_install: bool,
+    /// Use Gear Lever's configured AppImage folder (default ~/AppImages)
+    /// instead of `directory`, so both tools share one place.
+    pub follow_gearlever_folder: bool,
     /// Allow running the AppImage itself with `--appimage-extract` when
     /// `unsquashfs` cannot read it. Runs untrusted code, so off by default.
     pub allow_self_extract: bool,
@@ -213,6 +216,7 @@ impl Default for AppImageConfig {
             enabled: true,
             directory: dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp")).join("AppImages"),
             move_on_install: true,
+            follow_gearlever_folder: true,
             allow_self_extract: false,
         }
     }
