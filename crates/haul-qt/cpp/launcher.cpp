@@ -4,6 +4,9 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QIcon>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QStandardPaths>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -25,6 +28,23 @@ extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char 
     }
     QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("haul")));
 
+    // One window per user: a second launch (e.g. a tray click) hands its
+    // requested page to the running instance and exits. Not in snapshot mode.
+    const bool snapshotMode = !qEnvironmentVariableIsEmpty("HAUL_SNAPSHOT");
+    const QString socketPath = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)
+        + QStringLiteral("/haul-qt.sock");
+    if (!snapshotMode) {
+        QLocalSocket probe;
+        probe.connectToServer(socketPath);
+        if (probe.waitForConnected(500)) {
+            probe.write(QByteArray(page ? page : "") + "\n");
+            probe.waitForBytesWritten(500);
+            probe.disconnectFromServer();
+            return 0;
+        }
+        QLocalServer::removeServer(socketPath); // stale socket from a crash
+    }
+
     if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
         const bool kdeStyle = QFileInfo::exists(QStringLiteral("/usr/lib/qt6/qml/org/kde/desktop"))
             || QFileInfo::exists(QStringLiteral("/usr/lib64/qt6/qml/org/kde/desktop"))
@@ -43,6 +63,20 @@ extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char 
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      []() { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     engine.loadFromModule("org.haul.app", "Main");
+
+    QLocalServer server;
+    if (!snapshotMode && !engine.rootObjects().isEmpty() && server.listen(socketPath)) {
+        QObject *root = engine.rootObjects().first();
+        QObject::connect(&server, &QLocalServer::newConnection, &app, [&server, root]() {
+            QLocalSocket *client = server.nextPendingConnection();
+            QObject::connect(client, &QLocalSocket::readyRead, client, [client, root]() {
+                const QString requested = QString::fromUtf8(client->readAll()).trimmed();
+                QMetaObject::invokeMethod(root, "activateFromLauncher", Q_ARG(QVariant, requested));
+                client->disconnectFromServer();
+            });
+            QObject::connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+        });
+    }
 
     // Development aid: HAUL_SNAPSHOT=/path.png grabs the window and quits.
     const QString snap = qEnvironmentVariable("HAUL_SNAPSHOT");
