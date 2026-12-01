@@ -1,0 +1,12 @@
+[package]
+name = "haul"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Haul launcher: picks the GTK or Qt front-end for the current desktop, plus a small CLI"
+
+[dependencies]
+haul-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+env_logger.workspace = true

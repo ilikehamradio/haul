@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/haul-core",
+    "crates/haul-helper",
+    "crates/haul-tray",
+    "crates/haul-gtk",
+    "crates/haul-qt",
+    "crates/haul",
+]
+# The Qt front-end needs Qt6 dev files at build time; build it explicitly with
+# `cargo build -p haul-qt` (it is a default member so a plain build covers it).
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.89"
+
+[workspace.dependencies]
+haul-core = { path = "crates/haul-core" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+dirs = "7"
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+lto = "thin"
+strip = true

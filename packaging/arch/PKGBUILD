@@ -1,0 +1,48 @@
+# Builds Haul from the local source tree: cd packaging/arch && makepkg -si
+pkgname=haul
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Software manager for Arch/Artix (pacman + AUR), Debian, Fedora and openSUSE with Flatpak and AppImage support"
+arch=('x86_64' 'aarch64')
+license=('GPL-3.0-or-later')
+depends=('gtk4' 'libadwaita' 'qt6-declarative' 'kirigami' 'polkit' 'pacman' 'fakeroot' 'squashfs-tools' 'dbus')
+makedepends=('cargo' 'qt6-base' 'clang')
+optdepends=(
+    'paru: build and update AUR packages'
+    'flatpak: Flatpak applications'
+    'archlinux-appstream-data: icons and screenshots for repository packages'
+    'qqc2-desktop-style: native look for the Qt interface on Plasma'
+    'pacman-contrib: smarter package cache cleaning (paccache)'
+)
+options=('!lto')
+
+_srcdir="$(realpath "$startdir/../..")"
+
+build() {
+    cd "$_srcdir"
+    export CARGO_TARGET_DIR="$srcdir/target"
+    cargo build --release --locked --workspace
+}
+
+check() {
+    cd "$_srcdir"
+    export CARGO_TARGET_DIR="$srcdir/target"
+    cargo test --release --locked -p haul-core
+}
+
+package() {
+    cd "$_srcdir"
+    mkdir -p target
+    # install.sh reads target/release; point it at the makepkg build.
+    T="$srcdir/target/release"
+    for b in haul haul-gtk haul-qt haul-tray; do install -Dm755 "$T/$b" "$pkgdir/usr/bin/$b"; done
+    install -Dm755 "$T/haul-helper" "$pkgdir/usr/lib/haul/haul-helper"
+    install -Dm755 data/haul-sudo "$pkgdir/usr/lib/haul/haul-sudo"
+    install -Dm644 data/polkit/org.haul.policy "$pkgdir/usr/share/polkit-1/actions/org.haul.policy"
+    install -Dm644 data/applications/org.haul.Haul.desktop "$pkgdir/usr/share/applications/org.haul.Haul.desktop"
+    install -Dm644 data/haul-tray.desktop "$pkgdir/etc/xdg/autostart/haul-tray.desktop"
+    install -Dm644 data/icons/hicolor/scalable/apps/haul.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/haul.svg"
+    for f in data/icons/hicolor/scalable/status/*.svg; do
+        install -Dm644 "$f" "$pkgdir/usr/share/icons/hicolor/scalable/status/${f##*/}"
+    done
+}

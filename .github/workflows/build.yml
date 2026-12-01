@@ -1,0 +1,142 @@
+name: Build packages
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  BASE_VERSION: "0.1.0"
+
+jobs:
+  # GTK interface, tray, CLI, helper -> .deb + AppImage (Ubuntu 24.04 base so
+  # the results run on Ubuntu 24.04 / Mint 22 and newer).
+  ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+            libgtk-4-dev libadwaita-1-dev librsvg2-common file desktop-file-utils
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu
+      - name: Version
+        run: echo "PKG_VERSION=${BASE_VERSION}+git${GITHUB_RUN_NUMBER}.${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Test
+        run: cargo test --release -p haul-core
+      - name: Build
+        run: cargo build --release --locked -p haul -p haul-gtk -p haul-tray -p haul-helper
+      - name: Build .deb
+        run: packaging/deb/build-deb.sh haul "$PKG_VERSION" dist
+      - name: Build AppImage
+        run: packaging/appimage/build-appimage.sh "$PKG_VERSION" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haul-deb
+          path: dist/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haul-appimage
+          path: |
+            dist/*.AppImage
+            dist/*.zsync
+
+  # Qt/Kirigami interface needs KDE Frameworks 6 -> built on Debian 13.
+  deb-qt:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config \
+            lld qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools dpkg-dev
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: debian-qt
+      - name: Version
+        shell: bash
+        run: echo "PKG_VERSION=${BASE_VERSION}+git${GITHUB_RUN_NUMBER}.${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          QMAKE: /usr/lib/qt6/bin/qmake
+        run: cargo build --release --locked -p haul-qt
+      - name: Build .deb
+        run: packaging/deb/build-deb.sh haul-qt "$PKG_VERSION" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haul-qt-deb
+          path: dist/*.deb
+
+  # Everything (GTK + Qt) in one rpm, built on Fedora.
+  rpm:
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False git curl gcc gcc-c++ pkgconf-pkg-config lld \
+            gtk4-devel libadwaita-devel qt6-qtbase-devel qt6-qtdeclarative-devel rpm-build
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fedora
+      - name: Build
+        run: cargo build --release --locked --workspace
+      - name: Build .rpm
+        shell: bash
+        run: |
+          rpmbuild -bb packaging/rpm/haul.spec \
+            --define "_topdir $PWD/rpmbuild" \
+            --define "srcroot $PWD" \
+            --define "pkgversion $BASE_VERSION" \
+            --define "pkgrelease 0.git${GITHUB_RUN_NUMBER}.${GITHUB_SHA::7}"
+          mkdir -p dist && cp rpmbuild/RPMS/*/*.rpm dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haul-rpm
+          path: dist/*.rpm
+
+  # Rolling "continuous" pre-release from master. The AppImage's embedded
+  # update information points here, so zsync updates always find the newest build.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: [ubuntu, deb-qt, rpm]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish continuous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la artifacts
+          gh release delete continuous --cleanup-tag --yes || true
+          gh release create continuous artifacts/* \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Continuous build" \
+            --notes "Automatic build of ${GITHUB_SHA::7} from master.
+
+          - **haul_*.deb**: Ubuntu 24.04+, Linux Mint 22+, Debian 13+ (GTK interface, tray, CLI)
+          - **haul-qt_*.deb**: optional Qt/Kirigami interface (Debian 13+, Ubuntu 25.04+)
+          - **haul-*.rpm**: Fedora (GTK and Qt interfaces)
+          - **Haul-x86_64.AppImage**: most distributions; updates through zsync (AppImageUpdate / Gear Lever)"

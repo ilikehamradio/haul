@@ -1,0 +1,293 @@
+//! Preferences dialog covering every configuration option.
+
+use crate::app::{App, Job};
+use adw::prelude::*;
+use gtk::gio;
+use haul_core::backend::flatpak::Flatpak;
+use haul_core::config::{ColorScheme, Config, FlatpakScope, PreferredSource, Toolkit};
+use haul_core::distro::Family;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+type Cfg = Rc<RefCell<Config>>;
+
+fn switch(g: &adw::PreferencesGroup, cfg: &Cfg, title: &str, sub: &str, get: fn(&Config) -> bool, set: fn(&mut Config, bool)) -> adw::SwitchRow {
+    let r = adw::SwitchRow::new();
+    r.set_title(title);
+    if !sub.is_empty() {
+        r.set_subtitle(sub);
+    }
+    r.set_active(get(&cfg.borrow()));
+    let cfg = cfg.clone();
+    r.connect_active_notify(move |r| set(&mut cfg.borrow_mut(), r.is_active()));
+    g.add(&r);
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spin(g: &adw::PreferencesGroup, cfg: &Cfg, title: &str, sub: &str, min: f64, max: f64, step: f64, digits: u32, get: fn(&Config) -> f64, set: fn(&mut Config, f64)) -> adw::SpinRow {
+    let r = adw::SpinRow::with_range(min, max, step);
+    r.set_title(title);
+    if !sub.is_empty() {
+        r.set_subtitle(sub);
+    }
+    r.set_digits(digits);
+    r.set_value(get(&cfg.borrow()));
+    let cfg = cfg.clone();
+    r.connect_value_notify(move |r| set(&mut cfg.borrow_mut(), r.value()));
+    g.add(&r);
+    r
+}
+
+fn combo(g: &adw::PreferencesGroup, cfg: &Cfg, title: &str, sub: &str, options: &[&str], get: fn(&Config) -> u32, set: fn(&mut Config, u32)) -> adw::ComboRow {
+    let r = adw::ComboRow::new();
+    r.set_title(title);
+    if !sub.is_empty() {
+        r.set_subtitle(sub);
+    }
+    r.set_model(Some(&gtk::StringList::new(options)));
+    r.set_selected(get(&cfg.borrow()));
+    let cfg = cfg.clone();
+    r.connect_selected_notify(move |r| set(&mut cfg.borrow_mut(), r.selected()));
+    g.add(&r);
+    r
+}
+
+fn entry(g: &adw::PreferencesGroup, cfg: &Cfg, title: &str, get: fn(&Config) -> String, set: fn(&mut Config, String)) -> adw::EntryRow {
+    let r = adw::EntryRow::new();
+    r.set_title(title);
+    r.set_text(&get(&cfg.borrow()));
+    let cfg = cfg.clone();
+    r.connect_changed(move |r| set(&mut cfg.borrow_mut(), r.text().to_string()));
+    g.add(&r);
+    r
+}
+
+fn group(page: &adw::PreferencesPage, title: &str, desc: &str) -> adw::PreferencesGroup {
+    let g = adw::PreferencesGroup::new();
+    g.set_title(title);
+    if !desc.is_empty() {
+        g.set_description(Some(desc));
+    }
+    page.add(&g);
+    g
+}
+
+pub fn apply_color_scheme(c: ColorScheme) {
+    adw::StyleManager::default().set_color_scheme(match c {
+        ColorScheme::System => adw::ColorScheme::Default,
+        ColorScheme::Light => adw::ColorScheme::ForceLight,
+        ColorScheme::Dark => adw::ColorScheme::ForceDark,
+    });
+}
+
+pub fn show(app: &Rc<App>) {
+    let cfg: Cfg = Rc::new(RefCell::new(app.engine.config()));
+    let dialog = adw::PreferencesDialog::new();
+    dialog.set_search_enabled(true);
+    let family = app.engine.distro.family;
+
+    // ------------------------------------------------------------ General
+    let p = adw::PreferencesPage::new();
+    p.set_title("General");
+    p.set_icon_name(Some("preferences-system-symbolic"));
+    let g = group(&p, "Appearance", "");
+    combo(&g, &cfg, "Interface toolkit", "Which front-end “haul” starts. Takes effect the next time Haul starts.",
+        &["Automatic (match desktop)", "GTK / libadwaita", "Qt / Kirigami"],
+        |c| match c.general.toolkit { Toolkit::Auto => 0, Toolkit::Gtk => 1, Toolkit::Qt => 2 },
+        |c, v| c.general.toolkit = match v { 1 => Toolkit::Gtk, 2 => Toolkit::Qt, _ => Toolkit::Auto });
+    let scheme = combo(&g, &cfg, "Style", "", &["Follow system", "Light", "Dark"],
+        |c| match c.general.color_scheme { ColorScheme::System => 0, ColorScheme::Light => 1, ColorScheme::Dark => 2 },
+        |c, v| c.general.color_scheme = match v { 1 => ColorScheme::Light, 2 => ColorScheme::Dark, _ => ColorScheme::System });
+    scheme.connect_selected_notify(|r| apply_color_scheme(match r.selected() { 1 => ColorScheme::Light, 2 => ColorScheme::Dark, _ => ColorScheme::System }));
+    let g = group(&p, "Browsing", "");
+    switch(&g, &cfg, "Show only applications", "Hide libraries and other packages in search results by default",
+        |c| c.general.apps_only, |c, v| c.general.apps_only = v);
+    combo(&g, &cfg, "Preferred source", "Shown first when an application is available from several sources",
+        &["System package", "Flatpak"],
+        |c| match c.general.preferred_source { PreferredSource::Native => 0, PreferredSource::Flatpak => 1 },
+        |c, v| c.general.preferred_source = if v == 1 { PreferredSource::Flatpak } else { PreferredSource::Native });
+    switch(&g, &cfg, "Load screenshots", "Download screenshots on the details page",
+        |c| c.general.load_screenshots, |c, v| c.general.load_screenshots = v);
+    spin(&g, &cfg, "Maximum search results", "Per source", 50.0, 2000.0, 50.0, 0,
+        |c| c.general.max_results as f64, |c, v| c.general.max_results = v as usize);
+    dialog.add(&p);
+
+    // ------------------------------------------------------------ Updates
+    let p = adw::PreferencesPage::new();
+    p.set_title("Updates");
+    p.set_icon_name(Some("software-update-available-symbolic"));
+    let g = group(&p, "Automatic checks", "Performed by the tray icon in the background");
+    switch(&g, &cfg, "Check for updates automatically", "", |c| c.updates.check_automatically, |c, v| c.updates.check_automatically = v);
+    spin(&g, &cfg, "Check every (hours)", "", 0.5, 168.0, 0.5, 1,
+        |c| c.updates.check_interval_hours, |c, v| c.updates.check_interval_hours = v);
+    spin(&g, &cfg, "Delay after login (minutes)", "Wait before the first check so login stays fast", 0.0, 60.0, 1.0, 0,
+        |c| c.updates.startup_delay_minutes as f64, |c, v| c.updates.startup_delay_minutes = v as u32);
+    let g = group(&p, "Sources to check", "");
+    if family == Family::Arch {
+        switch(&g, &cfg, "AUR packages", "", |c| c.updates.check_aur, |c, v| c.updates.check_aur = v);
+        switch(&g, &cfg, "AUR development packages (-git)", "Slower: asks paru to check upstream repositories",
+            |c| c.updates.check_aur_devel, |c, v| c.updates.check_aur_devel = v);
+    }
+    switch(&g, &cfg, "Flatpak applications and runtimes", "", |c| c.updates.check_flatpak, |c, v| c.updates.check_flatpak = v);
+    switch(&g, &cfg, "AppImages", "Uses the update information embedded in each AppImage", |c| c.updates.check_appimage, |c, v| c.updates.check_appimage = v);
+    let g = group(&p, "Notifications", "");
+    switch(&g, &cfg, "Notify when updates are available", "", |c| c.updates.notify, |c, v| c.updates.notify = v);
+    switch(&g, &cfg, "Only notify about new updates", "Stay quiet when the list did not change since the last check",
+        |c| c.updates.notify_only_on_change, |c, v| c.updates.notify_only_on_change = v);
+    switch(&g, &cfg, "Tell me when a restart is recommended", "After kernel, init, driver or C library updates",
+        |c| c.updates.reboot_notifications, |c, v| c.updates.reboot_notifications = v);
+    let g = group(&p, "Restart detection", "Packages whose update means a restart is recommended. Separate with spaces; * matches anything.");
+    entry(&g, &cfg, "Packages", |c| c.updates.reboot_packages.join(" "),
+        |c, v| c.updates.reboot_packages = v.split_whitespace().map(String::from).collect());
+    if family == Family::Suse {
+        let g = group(&p, "openSUSE", "");
+        switch(&g, &cfg, "Use distribution upgrade (zypper dup)", "Recommended on Tumbleweed",
+            |c| c.updates.zypper_dist_upgrade, |c, v| c.updates.zypper_dist_upgrade = v);
+    }
+    let g = group(&p, "Tray icon", "");
+    switch(&g, &cfg, "Start the tray icon when I log in", "", |c| c.tray.autostart, |c, v| c.tray.autostart = v);
+    switch(&g, &cfg, "Hide the icon while up to date", "The icon stays available in the system tray overflow",
+        |c| c.tray.hide_when_up_to_date, |c, v| c.tray.hide_when_up_to_date = v);
+    dialog.add(&p);
+
+    // ------------------------------------------------------------ Sources
+    let p = adw::PreferencesPage::new();
+    p.set_title("Sources");
+    p.set_icon_name(Some("system-software-install-symbolic"));
+    let g = group(&p, &format!("System packages ({})", app.engine.distro.native_tool()), &app.engine.distro.pretty_name);
+    if family == Family::Arch {
+        switch(&g, &cfg, "Upgrade the system when installing", "Installs with pacman -Syu so new packages never cause a partial upgrade (recommended)",
+            |c| c.native.sysupgrade_on_install, |c, v| c.native.sysupgrade_on_install = v);
+        switch(&g, &cfg, "Remove unneeded dependencies", "Remove with pacman -Rns",
+            |c| c.native.remove_recursive, |c, v| c.native.remove_recursive = v);
+        spin(&g, &cfg, "Cached versions to keep", "Used when cleaning the package cache", 0.0, 10.0, 1.0, 0,
+            |c| c.native.cache_keep_versions as f64, |c, v| c.native.cache_keep_versions = v as u32);
+    } else {
+        switch(&g, &cfg, "Remove unneeded dependencies", "Run autoremove after removing software",
+            |c| c.native.autoremove, |c, v| c.native.autoremove = v);
+    }
+    if family == Family::Arch {
+        let g = group(&p, "Arch User Repository", "Packages are built from source with paru");
+        if !app.engine.paru_available() {
+            let r = adw::ActionRow::new();
+            r.set_title("paru is not installed");
+            r.set_subtitle("Install paru to build packages from the AUR");
+            r.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+            g.add(&r);
+        }
+        switch(&g, &cfg, "Enable AUR support", "", |c| c.aur.enabled, |c, v| c.aur.enabled = v);
+        switch(&g, &cfg, "Review PKGBUILD before building", "", |c| c.aur.review_pkgbuild, |c, v| c.aur.review_pkgbuild = v);
+        entry(&g, &cfg, "Extra paru options", |c| c.aur.paru_flags.join(" "),
+            |c, v| c.aur.paru_flags = v.split_whitespace().map(String::from).collect());
+        entry(&g, &cfg, "Elevation program for paru", |c| c.aur.sudo_program.clone(), |c, v| c.aur.sudo_program = v);
+    }
+    let g = group(&p, "Flatpak", "");
+    switch(&g, &cfg, "Enable Flatpak support", "", |c| c.flatpak.enabled, |c, v| c.flatpak.enabled = v);
+    combo(&g, &cfg, "Install for", "", &["All users (system)", "Only me (user)"],
+        |c| match c.flatpak.default_scope { FlatpakScope::System => 0, FlatpakScope::User => 1 },
+        |c, v| c.flatpak.default_scope = if v == 1 { FlatpakScope::User } else { FlatpakScope::System });
+    let remotes = Flatpak::remotes();
+    if remotes.len() > 1 {
+        let strs: Vec<&str> = remotes.iter().map(String::as_str).collect();
+        let r = adw::ComboRow::new();
+        r.set_title("Default remote");
+        r.set_model(Some(&gtk::StringList::new(&strs)));
+        let cur = cfg.borrow().flatpak.default_remote.clone();
+        r.set_selected(remotes.iter().position(|x| *x == cur).unwrap_or(0) as u32);
+        let (cfg2, remotes2) = (cfg.clone(), remotes.clone());
+        r.connect_selected_notify(move |r| {
+            if let Some(x) = remotes2.get(r.selected() as usize) {
+                cfg2.borrow_mut().flatpak.default_remote = x.clone();
+            }
+        });
+        g.add(&r);
+    }
+    let g = group(&p, "AppImage", "AppImages are kept in one folder and added to the application menu");
+    switch(&g, &cfg, "Enable AppImage support", "", |c| c.appimage.enabled, |c, v| c.appimage.enabled = v);
+    let dir_row = adw::ActionRow::new();
+    dir_row.set_title("AppImage folder");
+    dir_row.set_use_markup(false);
+    dir_row.set_subtitle(&cfg.borrow().appimage.directory.display().to_string());
+    let pick = gtk::Button::from_icon_name("folder-open-symbolic");
+    pick.set_valign(gtk::Align::Center);
+    pick.add_css_class("flat");
+    {
+        let (cfg2, row, win) = (cfg.clone(), dir_row.clone(), app.window.clone());
+        pick.connect_clicked(move |_| {
+            let d = gtk::FileDialog::new();
+            d.set_title("Choose the AppImage folder");
+            let (cfg3, row2) = (cfg2.clone(), row.clone());
+            d.select_folder(Some(&win), None::<&gio::Cancellable>, move |res| {
+                if let Some(path) = res.ok().and_then(|f| f.path()) {
+                    row2.set_subtitle(&path.display().to_string());
+                    cfg3.borrow_mut().appimage.directory = path;
+                }
+            });
+        });
+    }
+    dir_row.add_suffix(&pick);
+    g.add(&dir_row);
+    switch(&g, &cfg, "Move files into the folder", "Otherwise the AppImage is copied",
+        |c| c.appimage.move_on_install, |c, v| c.appimage.move_on_install = v);
+    switch(&g, &cfg, "Allow self-extraction", "Run the AppImage to read its icon when unsquashfs cannot (runs code from the file)",
+        |c| c.appimage.allow_self_extract, |c, v| c.appimage.allow_self_extract = v);
+    dialog.add(&p);
+
+    // -------------------------------------------------------- Maintenance
+    let p = adw::PreferencesPage::new();
+    p.set_title("Maintenance");
+    p.set_icon_name(Some("applications-system-symbolic"));
+    let g = group(&p, "Clean up", "");
+    let action_row = |title: &str, sub: &str, label: &str| {
+        let r = adw::ActionRow::new();
+        r.set_title(title);
+        r.set_subtitle(sub);
+        let b = gtk::Button::with_label(label);
+        b.set_valign(gtk::Align::Center);
+        r.add_suffix(&b);
+        g.add(&r);
+        (r, b)
+    };
+    if family == Family::Arch {
+        let (row, b) = action_row("Remove orphaned packages", "Dependencies that nothing needs any more", "Remove");
+        let engine = app.engine.clone();
+        let row2 = row.clone();
+        App::spawn(move || engine.orphans(), move |o| {
+            row2.set_subtitle(&if o.is_empty() { "No orphaned packages".to_string() } else { format!("{} orphaned packages: {}", o.len(), o.join(", ")) });
+        });
+        let a = app.clone();
+        b.connect_clicked(move |_| a.run_job("Removing orphaned packages", Job::RemoveOrphans, || {}));
+    } else if matches!(family, Family::Debian | Family::Fedora) {
+        let (_, b) = action_row("Remove unneeded packages", "autoremove", "Remove");
+        let a = app.clone();
+        b.connect_clicked(move |_| a.run_job("Removing unneeded packages", Job::RemoveOrphans, || {}));
+    }
+    let (_, b) = action_row("Clean package cache", "Also removes unused Flatpak runtimes", "Clean");
+    let a = app.clone();
+    b.connect_clicked(move |_| a.run_job("Cleaning caches", Job::CleanCache, || {}));
+    let g2 = group(&p, "About this system", "");
+    let info = adw::ActionRow::new();
+    info.set_title(&app.engine.distro.pretty_name);
+    let srcs: Vec<&str> = app.engine.enabled_sources().iter().map(|s| s.label()).collect();
+    info.set_subtitle(&format!("Package manager: {} · Sources: {}", app.engine.distro.native_tool(), srcs.join(", ")));
+    g2.add(&info);
+    dialog.add(&p);
+
+    let app2 = app.clone();
+    dialog.connect_closed(move |_| {
+        let new = cfg.borrow().clone();
+        let autostart = new.tray.autostart;
+        match app2.engine.set_config(new) {
+            Ok(()) => {
+                if autostart {
+                    // Start the tray now; it refuses to run twice.
+                    let _ = std::process::Command::new(haul_core::autostart::tray_command().trim_matches('"')).spawn();
+                }
+            }
+            Err(e) => app2.show_error("Could not save settings", &format!("{e:#}")),
+        }
+        app2.changed();
+    });
+    dialog.present(Some(&app.window));
+}

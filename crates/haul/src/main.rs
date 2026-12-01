@@ -1,0 +1,173 @@
+//! `haul` — starts the right GUI for the desktop, or runs a CLI command.
+
+use haul_core::config::Toolkit;
+use haul_core::model::{Action, Event, Source, Transaction, human_size};
+use haul_core::{Config, Engine};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+
+const USAGE: &str = "\
+Usage: haul [--page explore|installed|updates|settings] [--gtk|--qt]
+       haul <command> [args]
+
+Commands:
+  search <query>          Search all enabled sources
+  info <source> <id>      Show package details (source: native|aur|flatpak|appimage)
+  installed [--apps]      List installed packages
+  check                   Check for updates (writes the status the tray shows)
+  status                  Show the last update check result
+  install <source> <id>…  Install packages
+  remove <source> <id>…   Remove packages
+  upgrade                 Update everything
+  appimage <file>         Integrate an AppImage
+  toolkit                 Print which GUI toolkit would be used
+  tray                    Start the tray icon
+";
+
+/// Qt-based desktops get the Qt front-end; everything else GTK/libadwaita.
+fn detect_toolkit() -> Toolkit {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+        .or_else(|_| std::env::var("DESKTOP_SESSION"))
+        .unwrap_or_default()
+        .to_lowercase();
+    let qt = ["kde", "plasma", "lxqt", "razor", "trinity", "deepin", "dde", "ukui", "liri"];
+    if desktop.split(':').any(|d| qt.iter().any(|q| d.contains(q))) {
+        Toolkit::Qt
+    } else {
+        Toolkit::Gtk
+    }
+}
+
+fn frontend_path(name: &str) -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(p) = exe.parent().map(|d| d.join(name)).filter(|p| p.is_file()) {
+            return Some(p);
+        }
+    haul_core::exec::which(name)
+}
+
+fn launch_gui(args: &[String]) -> anyhow::Result<()> {
+    let mut toolkit = Config::load().general.toolkit;
+    let mut pass: Vec<String> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--gtk" => toolkit = Toolkit::Gtk,
+            "--qt" => toolkit = Toolkit::Qt,
+            _ => pass.push(a.clone()),
+        }
+    }
+    if toolkit == Toolkit::Auto {
+        toolkit = detect_toolkit();
+    }
+    let order = match toolkit {
+        Toolkit::Qt => ["haul-qt", "haul-gtk"],
+        _ => ["haul-gtk", "haul-qt"],
+    };
+    for name in order {
+        if let Some(p) = frontend_path(name) {
+            let err = Command::new(p).args(&pass).exec();
+            anyhow::bail!("failed to start {name}: {err}");
+        }
+    }
+    anyhow::bail!("no Haul front-end (haul-gtk or haul-qt) is installed")
+}
+
+fn cli_sink() -> &'static (dyn Fn(Event) + Send + Sync) {
+    &|e| match e {
+        Event::Log(l) => eprintln!("  {l}"),
+        Event::Status { text, fraction } => match fraction {
+            Some(f) => eprintln!(":: {text} ({:.0}%)", f * 100.0),
+            None => eprintln!(":: {text}"),
+        },
+    }
+}
+
+fn source_arg(s: Option<&String>) -> anyhow::Result<Source> {
+    s.and_then(|s| Source::parse(s)).ok_or_else(|| anyhow::anyhow!("source must be native, aur, flatpak or appimage"))
+}
+
+fn main() -> anyhow::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args.first().map(String::as_str).unwrap_or("");
+    if cmd.is_empty() || cmd.starts_with("--") && cmd != "--help" {
+        return launch_gui(&args);
+    }
+    let rest = &args[1..];
+    let engine = || Engine::new(Config::load());
+    match cmd {
+        "--help" | "-h" | "help" => print!("{USAGE}"),
+        "tray" => {
+            let p = frontend_path("haul-tray").ok_or_else(|| anyhow::anyhow!("haul-tray is not installed"))?;
+            let err = Command::new(p).exec();
+            anyhow::bail!("failed to start haul-tray: {err}");
+        }
+        "toolkit" => println!("{:?} (XDG_CURRENT_DESKTOP={})", detect_toolkit(), std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()),
+        "search" => {
+            let e = engine();
+            let t = std::time::Instant::now();
+            let res = e.search(&rest.join(" "));
+            for p in &res {
+                let mark = if p.is_installed() { "[installed] " } else { "" };
+                let alts: Vec<&str> = p.alternatives.iter().map(|a| a.source.as_str()).collect();
+                let alts = if alts.is_empty() { String::new() } else { format!(" (+{})", alts.join(",")) };
+                println!("{:<9} {:<32} {:<18} {}{}{}", p.source.as_str(), p.id, p.version, mark, p.summary, alts);
+            }
+            eprintln!("{} results in {:.2?}", res.len(), t.elapsed());
+        }
+        "info" => {
+            let p = engine().details(source_arg(rest.first())?, rest.get(1).map(String::as_str).unwrap_or(""))?;
+            println!("{}", serde_json::to_string_pretty(&p)?);
+        }
+        "installed" => {
+            let apps = rest.iter().any(|a| a == "--apps");
+            for p in engine().installed().into_iter().filter(|p| !apps || p.is_app) {
+                println!("{:<9} {:<32} {:<20} {}", p.source.as_str(), p.name, p.installed_version.clone().unwrap_or_default(), p.summary);
+            }
+        }
+        "check" => {
+            let r = engine().check_updates(cli_sink());
+            for u in &r.updates {
+                let size = u.download_size.map(human_size).unwrap_or_default();
+                let rb = if u.needs_reboot { " [reboot]" } else { "" };
+                println!("{:<9} {:<30} {} -> {} {}{}", u.source.as_str(), u.name, u.current_version, u.new_version, size, rb);
+            }
+            for (s, e) in &r.errors {
+                eprintln!("error ({}): {e}", s.label());
+            }
+            println!("{} updates", r.updates.len());
+            if let Some(r) = r.reboot_required {
+                println!("Reboot recommended: {r}");
+            }
+        }
+        "status" => {
+            let s = haul_core::status::Status::load();
+            println!("checked: {}", haul_core::util::relative_time(s.checked_at));
+            for src in Source::ALL {
+                println!("  {:<15} {}", src.label(), s.count(src));
+            }
+            if let Some(r) = s.reboot_required {
+                println!("reboot recommended: {r}");
+            }
+        }
+        "install" | "remove" => {
+            let tx = Transaction {
+                source: source_arg(rest.first())?,
+                action: if cmd == "install" { Action::Install } else { Action::Remove },
+                ids: rest[1..].to_vec(),
+            };
+            engine().run(&tx, cli_sink())?;
+        }
+        "upgrade" => engine().update_all(cli_sink())?,
+        "appimage" => {
+            let p = engine().install_appimage(&PathBuf::from(rest.first().ok_or_else(|| anyhow::anyhow!("file required"))?), cli_sink())?;
+            println!("{}", format!("Integrated {} {}", p.name, p.version).trim_end());
+        }
+        other => {
+            eprint!("unknown command {other}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    }
+    Ok(())
+}

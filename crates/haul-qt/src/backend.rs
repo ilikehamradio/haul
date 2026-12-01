@@ -1,0 +1,380 @@
+//! QObject exposed to QML. Long operations run on worker threads and report
+//! back through signals carrying JSON, which QML parses with JSON.parse.
+
+use cxx_qt::Threading;
+use cxx_qt_lib::QString;
+use haul_core::config::Config;
+use haul_core::engine::CATEGORIES;
+use haul_core::model::{Action, Event, Icon, Package, Source, Transaction, Update};
+use haul_core::status::Status;
+use haul_core::Engine;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+
+#[cxx_qt::bridge]
+pub mod qobject {
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        type QString = cxx_qt_lib::QString;
+    }
+
+    extern "RustQt" {
+        #[qobject]
+        #[qml_element]
+        #[qproperty(bool, busy)]
+        type Backend = super::BackendRust;
+
+        // ------------------------------------------------ async requests
+        #[qinvokable]
+        #[cxx_name = "loadHome"]
+        fn load_home(self: Pin<&mut Backend>);
+        #[qinvokable]
+        fn search(self: Pin<&mut Backend>, query: &QString);
+        #[qinvokable]
+        #[cxx_name = "loadCategory"]
+        fn load_category(self: Pin<&mut Backend>, id: &QString);
+        #[qinvokable]
+        #[cxx_name = "loadInstalled"]
+        fn load_installed(self: Pin<&mut Backend>);
+        #[qinvokable]
+        #[cxx_name = "loadDetails"]
+        fn load_details(self: Pin<&mut Backend>, source: &QString, id: &QString);
+        #[qinvokable]
+        #[cxx_name = "checkUpdates"]
+        fn check_updates(self: Pin<&mut Backend>);
+        #[qinvokable]
+        #[cxx_name = "fetchPkgbuild"]
+        fn fetch_pkgbuild(self: Pin<&mut Backend>, base: &QString);
+        #[qinvokable]
+        #[cxx_name = "loadOrphans"]
+        fn load_orphans(self: Pin<&mut Backend>);
+        /// kind: install | remove | update | update-all | clean-cache |
+        /// remove-orphans | appimage
+        #[qinvokable]
+        fn run(self: Pin<&mut Backend>, kind: &QString, source: &QString, id: &QString);
+
+        // ------------------------------------------------- sync helpers
+        #[qinvokable]
+        fn status(self: &Backend) -> QString;
+        #[qinvokable]
+        fn environment(self: &Backend) -> QString;
+        #[qinvokable]
+        fn categories(self: &Backend) -> QString;
+        #[qinvokable]
+        #[cxx_name = "getConfig"]
+        fn get_config(self: &Backend) -> QString;
+        /// Returns an error message, or an empty string on success.
+        #[qinvokable]
+        #[cxx_name = "setConfig"]
+        fn set_config(self: &Backend, json: &QString) -> QString;
+        #[qinvokable]
+        fn launch(self: &Backend, candidates: &QString) -> bool;
+        #[qinvokable]
+        #[cxx_name = "setAppImageUpdateSource"]
+        fn set_appimage_update_source(self: &Backend, id: &QString, value: &QString) -> QString;
+        #[qinvokable]
+        #[cxx_name = "isAppImage"]
+        fn is_appimage(self: &Backend, path: &QString) -> bool;
+        #[qinvokable]
+        #[cxx_name = "flatpakRemotes"]
+        fn flatpak_remotes(self: &Backend) -> QString;
+
+        // ------------------------------------------------------ signals
+        #[qsignal]
+        #[cxx_name = "homeLoaded"]
+        fn home_loaded(self: Pin<&mut Backend>, json: QString);
+        #[qsignal]
+        #[cxx_name = "searchFinished"]
+        fn search_finished(self: Pin<&mut Backend>, query: QString, json: QString);
+        #[qsignal]
+        #[cxx_name = "categoryLoaded"]
+        fn category_loaded(self: Pin<&mut Backend>, id: QString, json: QString);
+        #[qsignal]
+        #[cxx_name = "installedLoaded"]
+        fn installed_loaded(self: Pin<&mut Backend>, json: QString);
+        #[qsignal]
+        #[cxx_name = "detailsLoaded"]
+        fn details_loaded(self: Pin<&mut Backend>, json: QString);
+        #[qsignal]
+        #[cxx_name = "detailsFailed"]
+        fn details_failed(self: Pin<&mut Backend>, message: QString);
+        #[qsignal]
+        #[cxx_name = "updatesChecked"]
+        fn updates_checked(self: Pin<&mut Backend>, json: QString);
+        #[qsignal]
+        #[cxx_name = "checkProgress"]
+        fn check_progress(self: Pin<&mut Backend>, text: QString);
+        #[qsignal]
+        #[cxx_name = "pkgbuildLoaded"]
+        fn pkgbuild_loaded(self: Pin<&mut Backend>, base: QString, text: QString, ok: bool);
+        #[qsignal]
+        #[cxx_name = "orphansLoaded"]
+        fn orphans_loaded(self: Pin<&mut Backend>, json: QString);
+        #[qsignal]
+        #[cxx_name = "jobLog"]
+        fn job_log(self: Pin<&mut Backend>, line: QString);
+        #[qsignal]
+        #[cxx_name = "jobStatus"]
+        fn job_status(self: Pin<&mut Backend>, text: QString, fraction: f64);
+        #[qsignal]
+        #[cxx_name = "jobFinished"]
+        fn job_finished(self: Pin<&mut Backend>, ok: bool, message: QString);
+    }
+
+    impl cxx_qt::Threading for Backend {}
+}
+
+#[derive(Default)]
+pub struct BackendRust {
+    busy: bool,
+}
+
+fn engine() -> Arc<Engine> {
+    static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
+    ENGINE.get_or_init(|| Arc::new(Engine::new(Config::load()))).clone()
+}
+
+/// Turn an icon reference into something `Kirigami.Icon` can show.
+fn icon_source(i: &Icon) -> String {
+    match i {
+        Icon::Themed(n) => n.clone(),
+        Icon::File(p) => format!("file://{p}"),
+        Icon::Remote(u) => u.clone(),
+        Icon::None => String::new(),
+    }
+}
+
+/// Package -> JSON with QML-friendly extras.
+fn pkg_json(p: &Package) -> Value {
+    let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.insert("iconSource".into(), json!(icon_source(&p.icon)));
+        o.insert("installed".into(), json!(p.is_installed() || p.alternatives.iter().any(|a| a.installed)));
+        o.insert("selfInstalled".into(), json!(p.is_installed()));
+        o.insert("sourceLabel".into(), json!(p.source.label()));
+        o.insert("installedSize".into(), json!(p.installed_size.map(haul_core::human_size)));
+        o.insert("downloadSize".into(), json!(p.download_size.map(haul_core::human_size)));
+        o.insert(
+            "extraRows".into(),
+            json!(p.extra.iter().map(|(k, v)| json!({"key": k, "value": v})).collect::<Vec<_>>()),
+        );
+    }
+    v
+}
+
+fn pkgs_json(v: &[Package]) -> QString {
+    QString::from(&Value::Array(v.iter().map(pkg_json).collect()).to_string())
+}
+
+fn update_json(u: &Update, native_label: &str) -> Value {
+    let mut v = serde_json::to_value(u).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.insert("iconSource".into(), json!(icon_source(&u.icon)));
+        o.insert(
+            "sourceLabel".into(),
+            json!(if u.source == Source::Native { native_label.to_string() } else { u.source.label().to_string() }),
+        );
+        o.insert("size".into(), json!(u.download_size.map(haul_core::human_size)));
+    }
+    v
+}
+
+fn status_json(st: &Status) -> String {
+    let e = engine();
+    let label = e.native_label();
+    let total: u64 = st.updates.iter().filter_map(|u| u.download_size).sum();
+    json!({
+        "checkedAt": st.checked_at,
+        "checkedText": haul_core::util::relative_time(st.checked_at),
+        "updates": st.updates.iter().map(|u| update_json(u, &label)).collect::<Vec<_>>(),
+        "reboot": st.reboot_required,
+        "errors": st.errors.iter().map(|(s, e)| format!("{}: {}", s.label(), e.lines().next().unwrap_or(""))).collect::<Vec<_>>(),
+        "downloadSize": if total > 0 { Some(haul_core::human_size(total)) } else { None },
+    })
+    .to_string()
+}
+
+macro_rules! spawn_emit {
+    ($self:ident, $work:expr, |$obj:ident, $res:ident| $emit:expr) => {{
+        let thread = $self.qt_thread();
+        std::thread::spawn(move || {
+            let $res = $work;
+            let _ = thread.queue(move |mut $obj| $emit);
+        });
+    }};
+}
+
+impl qobject::Backend {
+    fn load_home(self: Pin<&mut Self>) {
+        spawn_emit!(self, {
+            let e = engine();
+            e.load_catalog();
+            let h = e.home();
+            json!({
+                "featured": h.featured.iter().map(pkg_json).collect::<Vec<_>>(),
+                "recent": h.recent.iter().map(pkg_json).collect::<Vec<_>>(),
+            }).to_string()
+        }, |obj, s| obj.as_mut().home_loaded(QString::from(&s)));
+    }
+
+    fn search(self: Pin<&mut Self>, query: &QString) {
+        let q = query.to_string();
+        spawn_emit!(self, { let r = engine().search(&q); (q, pkgs_json(&r)) },
+            |obj, r| obj.as_mut().search_finished(QString::from(&r.0), r.1));
+    }
+
+    fn load_category(self: Pin<&mut Self>, id: &QString) {
+        let id = id.to_string();
+        spawn_emit!(self, { let r = engine().category(&id); (id, pkgs_json(&r)) },
+            |obj, r| obj.as_mut().category_loaded(QString::from(&r.0), r.1));
+    }
+
+    fn load_installed(self: Pin<&mut Self>) {
+        spawn_emit!(self, pkgs_json(&engine().installed()), |obj, r| obj.as_mut().installed_loaded(r));
+    }
+
+    fn load_details(self: Pin<&mut Self>, source: &QString, id: &QString) {
+        let (src, id) = (Source::parse(&source.to_string()).unwrap_or(Source::Native), id.to_string());
+        spawn_emit!(self, engine().details(src, &id).map(|p| pkg_json(&p).to_string()).map_err(|e| format!("{e:#}")),
+            |obj, r| match r {
+                Ok(j) => obj.as_mut().details_loaded(QString::from(&j)),
+                Err(e) => obj.as_mut().details_failed(QString::from(&e)),
+            });
+    }
+
+    fn check_updates(self: Pin<&mut Self>) {
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let t2 = thread.clone();
+            let sink = move |e: Event| {
+                if let Event::Status { text, .. } = e {
+                    let _ = t2.queue(move |mut o| o.as_mut().check_progress(QString::from(&text)));
+                }
+            };
+            engine().check_updates(&sink);
+            let st = status_json(&Status::load());
+            let _ = thread.queue(move |mut o| o.as_mut().updates_checked(QString::from(&st)));
+        });
+    }
+
+    fn fetch_pkgbuild(self: Pin<&mut Self>, base: &QString) {
+        let base = base.to_string();
+        spawn_emit!(self, { let r = engine().pkgbuild(&base); (base, r) }, |obj, r| match r.1 {
+            Ok(t) => obj.as_mut().pkgbuild_loaded(QString::from(&r.0), QString::from(&t), true),
+            Err(e) => obj.as_mut().pkgbuild_loaded(QString::from(&r.0), QString::from(&format!("{e:#}")), false),
+        });
+    }
+
+    fn load_orphans(self: Pin<&mut Self>) {
+        spawn_emit!(self, json!(engine().orphans()).to_string(), |obj, r| obj.as_mut().orphans_loaded(QString::from(&r)));
+    }
+
+    fn run(mut self: Pin<&mut Self>, kind: &QString, source: &QString, id: &QString) {
+        if *self.busy() {
+            return;
+        }
+        self.as_mut().set_busy(true);
+        let (kind, source, id) = (kind.to_string(), source.to_string(), id.to_string());
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let t2 = thread.clone();
+            let sink = move |e: Event| {
+                let _ = match e {
+                    Event::Log(l) => t2.queue(move |mut o| o.as_mut().job_log(QString::from(&l))),
+                    Event::Status { text, fraction } => {
+                        t2.queue(move |mut o| o.as_mut().job_status(QString::from(&text), fraction.unwrap_or(-1.0)))
+                    }
+                };
+            };
+            let e = engine();
+            let src = Source::parse(&source).unwrap_or(Source::Native);
+            let tx = |action| Transaction { source: src, action, ids: if id.is_empty() { vec![] } else { vec![id.clone()] } };
+            let r = match kind.as_str() {
+                "install" => e.run(&tx(Action::Install), &sink),
+                "remove" => e.run(&tx(Action::Remove), &sink),
+                "update" => e.run(&tx(Action::Update), &sink),
+                "update-all" => e.update_all(&sink),
+                "clean-cache" => e.clean_cache(&sink),
+                "remove-orphans" => e.remove_orphans(&sink),
+                "appimage" => e.install_appimage(&PathBuf::from(&id), &sink).map(|_| ()),
+                other => Err(anyhow::anyhow!("unknown operation {other}")),
+            };
+            let (ok, msg) = match r {
+                Ok(()) => (true, String::new()),
+                Err(err) => (false, format!("{err:#}")),
+            };
+            let _ = thread.queue(move |mut o| {
+                o.as_mut().set_busy(false);
+                o.as_mut().job_finished(ok, QString::from(&msg));
+            });
+        });
+    }
+
+    fn status(&self) -> QString {
+        QString::from(&status_json(&Status::load()))
+    }
+
+    fn environment(&self) -> QString {
+        let e = engine();
+        QString::from(
+            &json!({
+                "family": e.distro.family,
+                "distro": e.distro.pretty_name,
+                "nativeTool": e.distro.native_tool(),
+                "nativeLabel": e.native_label(),
+                "paru": e.paru_available(),
+                "appstreamOk": e.native_appstream_available(),
+                "appstreamPackage": e.appstream_data_package(),
+                "sources": e.enabled_sources().iter().map(|s| json!({"id": s.as_str(), "label": s.label()})).collect::<Vec<_>>(),
+                "reboot": e.reboot_required(),
+            })
+            .to_string(),
+        )
+    }
+
+    fn categories(&self) -> QString {
+        let v: Vec<Value> = CATEGORIES.iter().map(|(id, label, icon, _)| json!({"id": id, "label": label, "icon": icon})).collect();
+        QString::from(&Value::Array(v).to_string())
+    }
+
+    fn get_config(&self) -> QString {
+        QString::from(&serde_json::to_string(&engine().config()).unwrap_or_default())
+    }
+
+    fn set_config(&self, json: &QString) -> QString {
+        let r = serde_json::from_str::<Config>(&json.to_string())
+            .map_err(anyhow::Error::from)
+            .and_then(|c| {
+                let autostart = c.tray.autostart;
+                engine().set_config(c)?;
+                if autostart {
+                    let _ = std::process::Command::new(haul_core::autostart::tray_command().trim_matches('"')).spawn();
+                }
+                Ok(())
+            });
+        QString::from(&r.err().map(|e| format!("{e:#}")).unwrap_or_default())
+    }
+
+    fn launch(&self, candidates: &QString) -> bool {
+        let c: Vec<String> = serde_json::from_str(&candidates.to_string()).unwrap_or_default();
+        haul_core::util::launch_desktop(&c)
+    }
+
+    fn set_appimage_update_source(&self, id: &QString, value: &QString) -> QString {
+        let r = engine().set_appimage_update_source(&id.to_string(), Some(value.to_string()));
+        QString::from(&r.err().map(|e| format!("{e:#}")).unwrap_or_default())
+    }
+
+    fn is_appimage(&self, path: &QString) -> bool {
+        let p = path.to_string();
+        let p = p.strip_prefix("file://").unwrap_or(&p);
+        haul_core::backend::appimage::is_appimage(std::path::Path::new(p))
+    }
+
+    fn flatpak_remotes(&self) -> QString {
+        QString::from(&json!(haul_core::backend::flatpak::Flatpak::remotes()).to_string())
+    }
+}
+

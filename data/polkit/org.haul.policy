@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Haul</vendor>
+  <icon_name>haul</icon_name>
+
+  <!-- Install, remove and update software. Authentication is cached for a
+       few minutes so one session of changes asks for the password once. -->
+  <action id="org.haul.manage">
+    <description>Install, remove or update software</description>
+    <message>Authentication is required to change installed software</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/haul/haul-helper</annotate>
+  </action>
+
+  <!-- Refreshing package lists changes nothing installed, so the active
+       session may do it without a password (used by the update checker). -->
+  <action id="org.haul.refresh">
+    <description>Refresh software sources</description>
+    <message>Authentication is required to refresh software sources</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/haul/haul-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">refresh</annotate>
+  </action>
+</policyconfig>

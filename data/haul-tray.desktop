@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Haul Update Notifier
+Comment=Shows available software updates in the system tray
+Exec=haul-tray
+Icon=haul
+Terminal=false
+Categories=System;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=10
+X-KDE-autostart-after=panel

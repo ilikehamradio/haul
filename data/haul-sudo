@@ -1,0 +1,9 @@
+#!/bin/sh
+# paru runs "<sudo> pacman <args>". Route that through Haul's polkit-guarded
+# helper so builds from the GUI need no terminal and reuse the cached auth.
+if [ "$1" != "pacman" ]; then
+    echo "haul-sudo: only pacman may be run this way" >&2
+    exit 1
+fi
+shift
+exec pkexec /usr/lib/haul/haul-helper pacman-exec "$@"

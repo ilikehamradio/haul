@@ -1,0 +1,800 @@
+//! The engine ties the backends, the AppStream catalog and the configuration
+//! together and exposes the operations front-ends need. Every method blocks.
+
+use crate::appstream::{Catalog, Component, SharedCatalog};
+use crate::backend::appimage::AppImage;
+use crate::backend::apt::Apt;
+use crate::backend::aur::Aur;
+use crate::backend::dnf::Dnf;
+use crate::backend::flatpak::Flatpak;
+use crate::backend::pacman::Pacman;
+use crate::backend::zypper::Zypper;
+use crate::backend::{Backend, terms};
+use crate::config::{Config, PreferredSource};
+use crate::distro::{Distro, Family};
+use crate::exec;
+use crate::model::*;
+use crate::reboot;
+use crate::status::Status;
+use crate::util::now_secs;
+use anyhow::{Result, bail};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+/// Browse categories, Mint style: (id, label, icon, freedesktop categories).
+pub const CATEGORIES: &[(&str, &str, &str, &[&str])] = &[
+    ("internet", "Internet", "applications-internet", &["Network", "WebBrowser", "Email", "Chat", "InstantMessaging"]),
+    ("office", "Office", "applications-office", &["Office", "WordProcessor", "Spreadsheet", "Presentation"]),
+    ("graphics", "Graphics", "applications-graphics", &["Graphics", "Photography", "2DGraphics", "3DGraphics"]),
+    ("multimedia", "Sound & Video", "applications-multimedia", &["AudioVideo", "Audio", "Video", "Player"]),
+    ("games", "Games", "applications-games", &["Game"]),
+    ("development", "Programming", "applications-development", &["Development", "IDE"]),
+    ("education", "Science & Education", "applications-science", &["Education", "Science"]),
+    ("utilities", "Accessories", "applications-accessories", &["Utility", "Accessibility"]),
+    ("system", "System Tools", "applications-system", &["System", "Settings", "Monitor"]),
+];
+
+/// Hand-picked apps for the front page. Missing ones are skipped.
+const FEATURED: &[&str] = &[
+    "org.mozilla.firefox", "org.libreoffice.LibreOffice", "org.gimp.GIMP", "org.videolan.VLC",
+    "org.inkscape.Inkscape", "org.kde.krita", "com.obsproject.Studio", "org.blender.Blender",
+    "org.mozilla.Thunderbird", "com.valvesoftware.Steam", "org.audacityteam.Audacity",
+    "org.kde.kdenlive", "com.spotify.Client", "com.discordapp.Discord", "org.signal.Signal",
+    "com.visualstudio.code", "org.telegram.desktop", "io.mpv.Mpv", "org.darktable.Darktable",
+    "com.github.tchx84.Flatseal", "org.onlyoffice.desktopeditors", "org.qbittorrent.qBittorrent",
+    "net.lutris.Lutris", "org.shotcut.Shotcut", "org.freecad.FreeCAD", "md.obsidian.Obsidian",
+];
+
+struct Backends {
+    native: Option<Arc<dyn Backend>>,
+    pacman: Option<Arc<Pacman>>,
+    aur: Option<Arc<Aur>>,
+    flatpak: Option<Arc<Flatpak>>,
+    appimage: Option<Arc<AppImage>>,
+}
+
+/// Lightweight info about an installed desktop entry.
+#[derive(Debug, Clone, Default)]
+struct DesktopInfo {
+    name: String,
+    comment: String,
+    icon: String,
+    categories: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct UpdateReport {
+    pub updates: Vec<Update>,
+    pub reboot_required: Option<String>,
+    pub errors: Vec<(Source, String)>,
+}
+
+/// What the front page shows.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Home {
+    pub featured: Vec<Package>,
+    pub recent: Vec<Package>,
+}
+
+pub struct Engine {
+    cfg: RwLock<Config>,
+    pub distro: Distro,
+    backends: RwLock<Backends>,
+    catalog: SharedCatalog,
+    catalog_loaded: Mutex<bool>,
+    desktop_cache: Mutex<Option<(i64, Arc<HashMap<String, DesktopInfo>>)>>,
+}
+
+impl Engine {
+    pub fn new(cfg: Config) -> Engine {
+        let distro = Distro::detect();
+        let catalog: SharedCatalog = Arc::new(RwLock::new(Arc::new(Catalog::default())));
+        let backends = Self::build(&cfg, &distro, &catalog);
+        Engine {
+            cfg: RwLock::new(cfg),
+            distro,
+            backends: RwLock::new(backends),
+            catalog,
+            catalog_loaded: Mutex::new(false),
+            desktop_cache: Mutex::new(None),
+        }
+    }
+
+    fn build(cfg: &Config, distro: &Distro, catalog: &SharedCatalog) -> Backends {
+        let mut b = Backends { native: None, pacman: None, aur: None, flatpak: None, appimage: None };
+        match distro.family {
+            Family::Arch => {
+                let p = Arc::new(Pacman::new(cfg));
+                if cfg.aur.enabled {
+                    b.aur = Some(Arc::new(Aur::new(cfg, p.clone())));
+                }
+                b.native = Some(p.clone());
+                b.pacman = Some(p);
+            }
+            Family::Debian => b.native = Some(Arc::new(Apt::new(cfg, catalog.clone()))),
+            Family::Fedora => b.native = Some(Arc::new(Dnf::new(cfg))),
+            Family::Suse => b.native = Some(Arc::new(Zypper::new(cfg))),
+            Family::Unknown => {}
+        }
+        if cfg.flatpak.enabled && Flatpak::is_supported() {
+            b.flatpak = Some(Arc::new(Flatpak::new(cfg, catalog.clone())));
+        }
+        if cfg.appimage.enabled {
+            b.appimage = Some(Arc::new(AppImage::new(cfg)));
+        }
+        b
+    }
+
+    // ------------------------------------------------------------ config
+
+    pub fn config(&self) -> Config {
+        self.cfg.read().unwrap().clone()
+    }
+
+    /// Apply and persist a new configuration.
+    pub fn set_config(&self, cfg: Config) -> Result<()> {
+        cfg.save()?;
+        crate::autostart::set_enabled(cfg.tray.autostart)?;
+        let reload_catalog = {
+            let old = self.cfg.read().unwrap();
+            old.flatpak.enabled != cfg.flatpak.enabled
+        };
+        *self.backends.write().unwrap() = Self::build(&cfg, &self.distro, &self.catalog);
+        *self.cfg.write().unwrap() = cfg;
+        if reload_catalog {
+            *self.catalog_loaded.lock().unwrap() = false;
+        }
+        Ok(())
+    }
+
+    /// Apply a configuration that was saved by another process.
+    pub fn set_config_in_memory(&self, cfg: Config) -> Result<()> {
+        *self.backends.write().unwrap() = Self::build(&cfg, &self.distro, &self.catalog);
+        *self.cfg.write().unwrap() = cfg;
+        Ok(())
+    }
+
+    // ----------------------------------------------------------- sources
+
+    pub fn backend(&self, source: Source) -> Option<Arc<dyn Backend>> {
+        let b = self.backends.read().unwrap();
+        match source {
+            Source::Native => b.native.clone(),
+            Source::Aur => b.aur.clone().map(|a| a as Arc<dyn Backend>),
+            Source::Flatpak => b.flatpak.clone().map(|a| a as Arc<dyn Backend>),
+            Source::AppImage => b.appimage.clone().map(|a| a as Arc<dyn Backend>),
+        }
+    }
+
+    pub fn enabled_sources(&self) -> Vec<Source> {
+        Source::ALL.into_iter().filter(|s| self.backend(*s).is_some()).collect()
+    }
+
+    pub fn paru_available(&self) -> bool {
+        Aur::paru_available()
+    }
+
+    pub fn native_label(&self) -> String {
+        match self.distro.family {
+            Family::Arch => "Arch repositories".into(),
+            Family::Debian => "System package (apt)".into(),
+            Family::Fedora => "System package (dnf)".into(),
+            Family::Suse => "System package (zypper)".into(),
+            Family::Unknown => "System package".into(),
+        }
+    }
+
+    // ----------------------------------------------------------- catalog
+
+    /// Load AppStream data (slow: call from a worker thread at startup).
+    pub fn load_catalog(&self) {
+        let mut loaded = self.catalog_loaded.lock().unwrap();
+        if *loaded {
+            return;
+        }
+        let flatpak = self.backend(Source::Flatpak).is_some();
+        let cat = Catalog::load(true, flatpak);
+        *self.catalog.write().unwrap() = Arc::new(cat);
+        *loaded = true;
+    }
+
+    /// Re-read AppStream data (after installing a catalog package).
+    pub fn reload_catalog(&self) {
+        *self.catalog_loaded.lock().unwrap() = false;
+        self.load_catalog();
+    }
+
+    fn catalog(&self) -> Arc<Catalog> {
+        self.load_catalog();
+        self.catalog.read().unwrap().clone()
+    }
+
+    /// False when the distro ships no AppStream catalog for native packages
+    /// (e.g. `archlinux-appstream-data` is not installed).
+    pub fn native_appstream_available(&self) -> bool {
+        self.catalog().native_count() > 0
+    }
+
+    /// Package that provides AppStream data for native packages, if any.
+    pub fn appstream_data_package(&self) -> Option<&'static str> {
+        match self.distro.family {
+            Family::Arch => Some("archlinux-appstream-data"),
+            Family::Debian => Some("appstream"),
+            _ => None,
+        }
+    }
+
+    fn desktop_index(&self) -> Arc<HashMap<String, DesktopInfo>> {
+        let stamp = std::fs::metadata("/usr/share/applications")
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let mut guard = self.desktop_cache.lock().unwrap();
+        if let Some((s, idx)) = guard.as_ref()
+            && *s == stamp {
+                return idx.clone();
+            }
+        let mut idx = HashMap::new();
+        if let Some(native) = self.backend(Source::Native) {
+            for (pkg, files) in native.desktop_files() {
+                if let Some(info) = files.iter().filter_map(read_desktop).next() {
+                    idx.insert(pkg, info);
+                }
+            }
+        }
+        let idx = Arc::new(idx);
+        *guard = Some((stamp, idx.clone()));
+        idx
+    }
+
+    /// Fill a native/AUR package with AppStream (or desktop file) metadata.
+    fn enrich(&self, p: &mut Package, cat: &Catalog, desktop: &HashMap<String, DesktopInfo>) {
+        match p.source {
+            Source::Native | Source::Aur => {
+                if let Some(c) = cat.for_package(&p.id).filter(|c| c.source == Source::Native) {
+                    apply_component(p, c);
+                } else if let Some(d) = desktop.get(&p.id) {
+                    p.name = d.name.clone();
+                    if !d.comment.is_empty() {
+                        p.summary = d.comment.clone();
+                    }
+                    if !d.icon.is_empty() {
+                        p.icon = if d.icon.starts_with('/') { Icon::File(d.icon.clone()) } else { Icon::Themed(d.icon.clone()) };
+                    }
+                    p.categories = d.categories.clone();
+                    p.is_app = true;
+                }
+            }
+            Source::Flatpak | Source::AppImage => {}
+        }
+    }
+
+    fn installed_sets(&self) -> (HashMap<String, String>, HashMap<String, String>) {
+        let native: HashMap<String, String> = self
+            .backend(Source::Native)
+            .and_then(|b| b.installed().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.id.clone(), p.installed_version.unwrap_or_default()))
+            .collect();
+        let flatpak: HashMap<String, String> = if self.backend(Source::Flatpak).is_some() {
+            Flatpak::list(true).unwrap_or_default().into_iter().map(|r| (r.id, r.version)).collect()
+        } else {
+            HashMap::new()
+        };
+        (native, flatpak)
+    }
+
+    fn component_package(
+        &self,
+        c: &Component,
+        native_inst: &HashMap<String, String>,
+        flatpak_inst: &HashMap<String, String>,
+    ) -> Package {
+        let (id, installed) = match c.source {
+            Source::Flatpak => {
+                let id = c.flatpak_id.clone().unwrap_or_else(|| c.id.clone());
+                let inst = flatpak_inst.get(&id).cloned();
+                (id, inst)
+            }
+            _ => {
+                let id = c.pkgnames.first().cloned().unwrap_or_else(|| c.id.clone());
+                let inst = native_inst.get(&id).cloned();
+                (id, inst)
+            }
+        };
+        let mut p = Package::new(c.source, id);
+        apply_component(&mut p, c);
+        p.version = c.version.clone().unwrap_or_default();
+        p.installed_version = installed;
+        p.origin = c.origin.clone();
+        p
+    }
+
+    /// Merge packages that are the same app from different sources into one
+    /// entry with `alternatives`, keeping the preferred source as primary.
+    fn merge(&self, pkgs: Vec<Package>) -> Vec<Package> {
+        let pref = match self.config().general.preferred_source {
+            PreferredSource::Native => [Source::Native, Source::Flatpak, Source::Aur, Source::AppImage],
+            PreferredSource::Flatpak => [Source::Flatpak, Source::Native, Source::Aur, Source::AppImage],
+        };
+        let rank = |p: &Package| {
+            // An installed copy always wins, then the preferred source.
+            (!p.is_installed(), pref.iter().position(|s| *s == p.source).unwrap_or(9))
+        };
+        let key = |p: &Package| -> Option<String> {
+            if !p.is_app {
+                return None;
+            }
+            Some(
+                p.appstream_id
+                    .as_deref()
+                    .map(|i| i.trim_end_matches(".desktop").to_lowercase())
+                    .unwrap_or_else(|| p.name.to_lowercase()),
+            )
+        };
+        // Secondary key: display name, so "GIMP" (repo, desktop-file) and
+        // "GIMP" (flatpak) merge even without AppStream ids.
+        let mut groups: Vec<Vec<Package>> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        for p in pkgs {
+            let k1 = key(&p);
+            // Repo packages without AppStream data still join an app whose
+            // name matches their package name ("firefox" ~ "Firefox").
+            let k2 = if p.is_app {
+                Some(format!("name:{}", p.name.to_lowercase()))
+            } else if matches!(p.source, Source::Native | Source::Aur) {
+                Some(format!("name:{}", p.id.to_lowercase()))
+            } else {
+                None
+            };
+            let slot = k1.as_ref().and_then(|k| index.get(k)).or_else(|| k2.as_ref().and_then(|k| index.get(k))).copied();
+            match slot {
+                Some(i) if !groups[i].iter().any(|q| q.source == p.source) => {
+                    groups[i].push(p);
+                    for k in [k1, k2].into_iter().flatten() {
+                        index.entry(k).or_insert(i);
+                    }
+                }
+                _ => {
+                    let i = groups.len();
+                    for k in [k1, k2].into_iter().flatten() {
+                        index.entry(k).or_insert(i);
+                    }
+                    groups.push(vec![p]);
+                }
+            }
+        }
+        groups
+            .into_iter()
+            .map(|mut g| {
+                g.sort_by_key(|p| rank(p));
+                let mut primary = g.remove(0);
+                for other in &g {
+                    if !primary.is_app && other.is_app {
+                        // Borrow the app's presentation for the bare repo package.
+                        primary.name = other.name.clone();
+                        primary.summary = other.summary.clone();
+                        primary.categories = other.categories.clone();
+                        primary.developer = primary.developer.take().or(other.developer.clone());
+                        primary.appstream_id = other.appstream_id.clone();
+                        primary.icon = other.icon.clone();
+                        primary.is_app = true;
+                    }
+                    primary.alternatives.push(PackageRef {
+                        source: other.source,
+                        id: other.id.clone(),
+                        origin: other.origin.clone(),
+                        installed: other.is_installed(),
+                    });
+                    if primary.screenshots.is_empty() {
+                        primary.screenshots = other.screenshots.clone();
+                    }
+                    if primary.icon == Icon::None || matches!(primary.icon, Icon::Themed(_)) && matches!(other.icon, Icon::File(_)) {
+                        primary.icon = other.icon.clone();
+                    }
+                    if primary.description.len() < other.description.len() {
+                        primary.description = other.description.clone();
+                    }
+                }
+                primary
+            })
+            .collect()
+    }
+
+    // ------------------------------------------------------------ browse
+
+    pub fn home(&self) -> Home {
+        let cat = self.catalog();
+        let (ni, fi) = self.installed_sets();
+        let mut featured = Vec::new();
+        for id in FEATURED {
+            let comps = cat.by_id(id);
+            if comps.is_empty() {
+                continue;
+            }
+            let pkgs: Vec<Package> = comps.iter().map(|c| self.component_package(c, &ni, &fi)).collect();
+            featured.extend(self.merge(pkgs).into_iter().take(1));
+        }
+        let mut recent: Vec<&Component> = cat
+            .components
+            .iter()
+            .filter(|c| c.is_app() && c.release_date.is_some() && !c.screenshots.is_empty())
+            .filter(|c| c.source == Source::Flatpak && (c.verified || c.developer.is_some()))
+            .collect();
+        recent.sort_by_key(|c| std::cmp::Reverse(c.release_date));
+        let recent = recent.into_iter().take(24).map(|c| self.component_package(c, &ni, &fi)).collect();
+        Home { featured, recent }
+    }
+
+    pub fn category(&self, category_id: &str) -> Vec<Package> {
+        let Some((_, _, _, cats)) = CATEGORIES.iter().find(|c| c.0 == category_id) else { return vec![] };
+        let cat = self.catalog();
+        let (ni, fi) = self.installed_sets();
+        let mut comps: Vec<&Component> = cat
+            .components
+            .iter()
+            .filter(|c| c.is_app() && c.categories.iter().any(|x| cats.contains(&x.as_str())))
+            .collect();
+        // Quality first: apps with screenshots and a developer, then by name.
+        comps.sort_by(|a, b| {
+            let qa = (!a.screenshots.is_empty()) as u8 + a.verified as u8;
+            let qb = (!b.screenshots.is_empty()) as u8 + b.verified as u8;
+            qb.cmp(&qa).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        let pkgs = comps.iter().map(|c| self.component_package(c, &ni, &fi)).collect();
+        self.merge(pkgs)
+    }
+
+    /// Search every enabled source. Slow sources (AUR) run in parallel.
+    pub fn search(&self, query: &str) -> Vec<Package> {
+        let cfg = self.config();
+        let limit = cfg.general.max_results;
+        let cat = self.catalog();
+        let desktop = self.desktop_index();
+        let sources = self.enabled_sources();
+        let results: Vec<Package> = std::thread::scope(|s| {
+            let handles: Vec<_> = sources
+                .iter()
+                .filter_map(|src| self.backend(*src))
+                .map(|b| s.spawn(move || b.search(query, limit)))
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| match h.join() {
+                    Ok(Ok(v)) => v,
+                    Ok(Err(e)) => {
+                        log::warn!("search failed: {e:#}");
+                        vec![]
+                    }
+                    Err(_) => vec![],
+                })
+                .collect()
+        });
+        // Native AppStream hits whose package name did not match the query
+        // (e.g. searching "photo editor").
+        let mut results = results;
+        let have: HashSet<(Source, String)> = results.iter().map(|p| (p.source, p.id.clone())).collect();
+        let (ni, fi) = (HashMap::new(), HashMap::new());
+        let mut extra: Vec<(u32, Package)> = cat
+            .search(&terms(query))
+            .into_iter()
+            .filter(|(_, c)| c.source == Source::Native)
+            .filter_map(|(sc, c)| {
+                let p = self.component_package(c, &ni, &fi);
+                (!have.contains(&(p.source, p.id.clone()))).then_some((sc, p))
+            })
+            .collect();
+        extra.sort_by(|a, b| b.0.cmp(&a.0));
+        if let Some(native) = self.backend(Source::Native) {
+            for (_, mut p) in extra.into_iter().take(50) {
+                if let Ok(d) = native.details(&p.id) {
+                    p.installed_version = d.installed_version;
+                    p.version = d.version;
+                    results.push(p);
+                }
+            }
+        }
+        for p in results.iter_mut() {
+            self.enrich(p, &cat, &desktop);
+        }
+        let merged = self.merge(results);
+        rank_results(merged, query)
+    }
+
+    pub fn installed(&self) -> Vec<Package> {
+        let cat = self.catalog();
+        let desktop = self.desktop_index();
+        let mut out = Vec::new();
+        for src in self.enabled_sources() {
+            if let Some(b) = self.backend(src) {
+                match b.installed() {
+                    Ok(v) => out.extend(v),
+                    Err(e) => log::warn!("{}: {e:#}", src.label()),
+                }
+            }
+        }
+        for p in out.iter_mut() {
+            self.enrich(p, &cat, &desktop);
+        }
+        out.sort_by_key(|p| p.name.to_lowercase());
+        out
+    }
+
+    pub fn details(&self, source: Source, id: &str) -> Result<Package> {
+        let Some(b) = self.backend(source) else { bail!("{} support is disabled", source.label()) };
+        let mut p = b.details(id)?;
+        let cat = self.catalog();
+        let desktop = self.desktop_index();
+        self.enrich(&mut p, &cat, &desktop);
+        // Find the same app elsewhere.
+        let mut alts: Vec<PackageRef> = Vec::new();
+        if let Some(aid) = p.appstream_id.clone() {
+            for c in cat.by_id(&aid) {
+                let (src, cid) = match c.source {
+                    Source::Flatpak => (Source::Flatpak, c.flatpak_id.clone().unwrap_or_else(|| c.id.clone())),
+                    s => (s, c.pkgnames.first().cloned().unwrap_or_default()),
+                };
+                if (src, cid.as_str()) != (p.source, p.id.as_str()) && self.backend(src).is_some() {
+                    let installed = self.backend(src).and_then(|b| b.details(&cid).ok()).is_some_and(|d| d.is_installed());
+                    alts.push(PackageRef { source: src, id: cid, origin: c.origin.clone(), installed });
+                }
+            }
+        }
+        if p.source == Source::Flatpak && !alts.iter().any(|a| a.source == Source::Native) {
+            // Heuristic: a repo package named like the app ("GIMP" -> gimp).
+            let guess = p.name.to_lowercase().replace(' ', "-");
+            if let Some(n) = self.backend(Source::Native)
+                && let Ok(d) = n.details(&guess) {
+                    alts.push(PackageRef { source: Source::Native, id: d.id, origin: d.origin, installed: d.installed_version.is_some() });
+                }
+        }
+        if p.source == Source::Native && p.is_app && !alts.iter().any(|a| a.source == Source::Flatpak)
+            && let Some(c) = cat.components.iter().find(|c| c.source == Source::Flatpak && c.name.eq_ignore_ascii_case(&p.name))
+                && let Some(fid) = &c.flatpak_id {
+                    if p.screenshots.is_empty() {
+                        p.screenshots = c.screenshots.clone();
+                    }
+                    if p.description.len() < c.description.len() {
+                        p.description = c.description.clone();
+                    }
+                    if !matches!(p.icon, Icon::File(_)) {
+                        p.icon = c.icon.clone();
+                    }
+                    let installed = Flatpak::list(true).unwrap_or_default().iter().any(|r| &r.id == fid);
+                    alts.push(PackageRef { source: Source::Flatpak, id: fid.clone(), origin: c.origin.clone(), installed });
+                }
+        p.alternatives = alts;
+        Ok(p)
+    }
+
+    pub fn pkgbuild(&self, pkgbase: &str) -> Result<String> {
+        Aur::pkgbuild(pkgbase)
+    }
+
+    // ----------------------------------------------------------- updates
+
+    /// Check every enabled source for updates, save the shared status file
+    /// and return the result.
+    pub fn check_updates(&self, sink: Sink) -> UpdateReport {
+        let cfg = self.config();
+        let mut status = Status::load();
+        status.busy = true;
+        status.save();
+
+        let mut report = UpdateReport::default();
+        let wanted = |s: Source| match s {
+            Source::Native => true,
+            Source::Aur => cfg.updates.check_aur,
+            Source::Flatpak => cfg.updates.check_flatpak,
+            Source::AppImage => cfg.updates.check_appimage,
+        };
+        for src in self.enabled_sources().into_iter().filter(|s| wanted(*s)) {
+            let Some(b) = self.backend(src) else { continue };
+            match b.check_updates(sink) {
+                Ok(mut v) => report.updates.append(&mut v),
+                Err(e) => {
+                    sink(Event::Log(format!("{}: {e:#}", src.label())));
+                    report.errors.push((src, format!("{e:#}")));
+                }
+            }
+        }
+        // Nicer icons for native updates.
+        let cat = self.catalog();
+        let desktop = self.desktop_index();
+        for u in report.updates.iter_mut().filter(|u| matches!(u.source, Source::Native | Source::Aur)) {
+            if let Some(c) = cat.for_package(&u.id) {
+                u.icon = c.icon.clone();
+            } else if let Some(d) = desktop.get(&u.id)
+                && !d.icon.is_empty() {
+                    u.icon = Icon::Themed(d.icon.clone());
+                }
+        }
+        report.reboot_required = if cfg.updates.reboot_notifications { reboot::reboot_required(&cfg) } else { None };
+        status = Status {
+            checked_at: now_secs(),
+            updates: report.updates.clone(),
+            reboot_required: report.reboot_required.clone(),
+            errors: report.errors.clone(),
+            busy: false,
+        };
+        status.save();
+        report
+    }
+
+    /// Run a transaction, then refresh the shared status.
+    pub fn run(&self, tx: &Transaction, sink: Sink) -> Result<()> {
+        let Some(b) = self.backend(tx.source) else { bail!("{} support is disabled", tx.source.label()) };
+        let before = Status::load();
+        let reboot_pkgs: Vec<String> = before
+            .updates
+            .iter()
+            .filter(|u| u.needs_reboot && u.source == tx.source)
+            .filter(|u| tx.ids.is_empty() || tx.ids.contains(&u.id))
+            .map(|u| u.name.clone())
+            .collect();
+        let text = match tx.action {
+            Action::Install => "Installing",
+            Action::Remove => "Removing",
+            Action::Update => "Updating",
+        };
+        sink(Event::Status { text: format!("{text}…"), fraction: None });
+        let result = match tx.action {
+            Action::Install => b.install(&tx.ids, sink),
+            Action::Remove => b.remove(&tx.ids, sink),
+            Action::Update => b.update(&tx.ids, sink),
+        };
+        result?;
+        if tx.action == Action::Update && !reboot_pkgs.is_empty() {
+            reboot::mark_reboot_needed(&format!("Updated: {}", reboot_pkgs.join(", ")));
+        }
+        // Drop what was just handled from the shared status so the tray
+        // updates immediately; a full re-check happens on its next cycle.
+        let mut st = before;
+        if tx.action == Action::Update {
+            st.updates.retain(|u| !(u.source == tx.source && (tx.ids.is_empty() || tx.ids.contains(&u.id))));
+            // pacman always does a full upgrade; AUR packages stay pending.
+        }
+        st.reboot_required = if self.config().updates.reboot_notifications { reboot::reboot_required(&self.config()) } else { None };
+        st.save();
+        Ok(())
+    }
+
+    /// Update everything from every source, in a safe order.
+    pub fn update_all(&self, sink: Sink) -> Result<()> {
+        let st = Status::load();
+        let mut errors = Vec::new();
+        for src in [Source::Native, Source::Aur, Source::Flatpak, Source::AppImage] {
+            if self.backend(src).is_none() || (st.checked_at > 0 && st.count(src) == 0) {
+                continue;
+            }
+            let tx = Transaction { source: src, action: Action::Update, ids: vec![] };
+            if let Err(e) = self.run(&tx, sink) {
+                sink(Event::Log(format!("{}: {e:#}", src.label())));
+                errors.push(format!("{}: {e:#}", src.label()));
+                if src == Source::Native {
+                    break; // don't build AUR packages against a half-updated system
+                }
+            }
+        }
+        if errors.is_empty() { Ok(()) } else { bail!(errors.join("\n")) }
+    }
+
+    pub fn reboot_required(&self) -> Option<String> {
+        reboot::reboot_required(&self.config())
+    }
+
+    // ------------------------------------------------------- maintenance
+
+    pub fn orphans(&self) -> Vec<String> {
+        let b = self.backends.read().unwrap();
+        b.pacman.as_ref().and_then(|p| p.orphans().ok()).unwrap_or_default()
+    }
+
+    pub fn remove_orphans(&self, sink: Sink) -> Result<()> {
+        exec::privileged(&["remove-orphans", self.distro.native_tool()], sink)
+    }
+
+    pub fn clean_cache(&self, sink: Sink) -> Result<()> {
+        let keep = self.config().native.cache_keep_versions.to_string();
+        exec::privileged(&["clean-cache", self.distro.native_tool(), &keep], sink)?;
+        if self.backend(Source::Flatpak).is_some() {
+            let mut cmd = std::process::Command::new("flatpak");
+            cmd.args(["uninstall", "--unused", "-y", "--noninteractive"]);
+            exec::stream(cmd, sink)?;
+        }
+        Ok(())
+    }
+
+    pub fn install_appimage(&self, file: &PathBuf, sink: Sink) -> Result<Package> {
+        let b = self.backends.read().unwrap().appimage.clone();
+        let Some(a) = b else { bail!("AppImage support is disabled") };
+        let e = a.integrate(file, sink)?;
+        a.details(&e.id)
+    }
+
+    pub fn set_appimage_update_source(&self, id: &str, value: Option<String>) -> Result<()> {
+        let b = self.backends.read().unwrap().appimage.clone();
+        let Some(a) = b else { bail!("AppImage support is disabled") };
+        a.set_update_override(id, value)
+    }
+}
+
+fn apply_component(p: &mut Package, c: &Component) {
+    p.name = c.name.clone();
+    if !c.summary.is_empty() {
+        p.summary = c.summary.clone();
+    }
+    if !c.description.is_empty() {
+        p.description = c.description.clone();
+    }
+    if c.icon != Icon::None {
+        p.icon = c.icon.clone();
+    }
+    p.homepage = c.homepage.clone().or(p.homepage.take());
+    p.license = p.license.take().or(c.license.clone());
+    p.developer = c.developer.clone();
+    p.categories = c.categories.clone();
+    p.screenshots = c.screenshots.clone();
+    p.appstream_id = Some(c.id.clone());
+    p.is_app = c.is_app();
+}
+
+fn read_desktop(path: &PathBuf) -> Option<DesktopInfo> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut d = DesktopInfo::default();
+    let mut in_main = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_main = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_main {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        match k.trim() {
+            "Name" => d.name = v.trim().to_string(),
+            "Comment" => d.comment = v.trim().to_string(),
+            "Icon" => d.icon = v.trim().to_string(),
+            "Categories" => d.categories = v.split(';').filter(|s| !s.is_empty()).map(String::from).collect(),
+            "NoDisplay" | "Hidden" if v.trim() == "true" => return None,
+            "Type" if v.trim() != "Application" => return None,
+            _ => {}
+        }
+    }
+    (!d.name.is_empty()).then_some(d)
+}
+
+/// Final ordering: exact/prefix name matches and apps first.
+fn rank_results(mut v: Vec<Package>, query: &str) -> Vec<Package> {
+    let q = query.trim().to_lowercase();
+    let score = |p: &Package| {
+        let n = p.name.to_lowercase();
+        let id = p.id.to_lowercase();
+        let mut s = 0i32;
+        if n == q || id == q {
+            s += 1000;
+        } else if n.starts_with(&q) || id.starts_with(&q) {
+            s += 400;
+        } else if n.contains(&q) || id.contains(&q) {
+            s += 150;
+        }
+        if p.is_app {
+            s += 120;
+        }
+        if p.is_installed() {
+            s += 10;
+        }
+        if p.source == Source::Aur {
+            s -= 40;
+        }
+        s - (p.name.len() as i32).min(40)
+    };
+    v.sort_by_cached_key(|p| std::cmp::Reverse(score(p)));
+    v
+}

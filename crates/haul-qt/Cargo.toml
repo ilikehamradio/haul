@@ -1,0 +1,19 @@
+[package]
+name = "haul-qt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Haul Qt 6 / Kirigami front-end"
+
+[dependencies]
+haul-core.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+serde_json.workspace = true
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = "0.10"
+
+[build-dependencies]
+cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }

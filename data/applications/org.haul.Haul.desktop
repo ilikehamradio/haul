@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Haul
+GenericName=Software Manager
+Comment=Install and update software from your distribution, the AUR, Flatpak and AppImages
+Exec=haul
+Icon=haul
+Terminal=false
+Categories=System;PackageManager;
+Keywords=software;package;install;update;flatpak;appimage;aur;pacman;apt;dnf;store;
+StartupNotify=true
+Actions=updates;
+
+[Desktop Action updates]
+Name=Show Updates
+Exec=haul --page updates

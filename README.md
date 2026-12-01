@@ -1,0 +1,83 @@
+# Haul
+
+A software manager for Linux written in Rust. It covers pamac's feature set (repositories, AUR, updates, maintenance) with an app-store front page in the style of Linux Mint's Software Manager. It also handles Flatpak and AppImage, and works without PackageKit.
+
+* **Arch / Artix / Manjaro**: pacman, plus AUR through paru
+* **Debian / Ubuntu / Mint**: apt
+* **Fedora / RHEL**: dnf (dnf4 and dnf5)
+* **openSUSE**: zypper
+* **Everywhere**: Flatpak, and AppImage integration in the style of Gear Lever
+
+The launcher opens the **Qt/Kirigami** interface on KDE, LXQt and similar desktops. Everywhere else it opens **GTK4/libadwaita**. You can override this in Settings or with `--gtk` / `--qt`.
+
+## Downloads
+
+Every commit is built by GitHub Actions; packages are attached to each workflow run, and the newest `master` build is always on the [continuous release](https://github.com/ilikehamradio/haul/releases/tag/continuous):
+
+| File | For |
+|---|---|
+| `haul_*.deb` | Ubuntu 24.04+, Linux Mint 22+, Debian 13+ (GTK interface, tray, CLI) |
+| `haul-qt_*.deb` | Optional Qt/Kirigami interface (Debian 13+, Ubuntu 25.04+: needs KDE Frameworks 6) |
+| `haul-*.rpm` | Fedora (GTK and Qt interfaces) |
+| `Haul-x86_64.AppImage` | Most distributions; self-updates through the embedded zsync information |
+| `packaging/arch/PKGBUILD` | Arch / Artix / Manjaro: `makepkg -si` |
+
+The AppImage bundles the GTK interface. Because the polkit policy is not installed with an AppImage, system changes ask for your password every time; installing a native package avoids that.
+
+## Layout
+
+| Crate | What it is |
+|---|---|
+| `haul-core` | All logic, no GUI code: backends, AppStream catalog, config, update checks, reboot detection, autostart |
+| `haul-helper` | The only code that runs as root. Started through `pkexec`, with a fixed verb list and no dependencies |
+| `haul-tray` | StatusNotifierItem tray icon: periodic checks, notifications, opens the GUI |
+| `haul-gtk` | GTK4 + libadwaita interface (needs libadwaita ≥ 1.5 / GTK ≥ 4.14, so it runs on Ubuntu 24.04 and Mint 22) |
+| `haul-qt` | Qt 6 + Kirigami interface (cxx-qt; started from a small C++ `QApplication` so the native Plasma style works) |
+| `haul` | Launcher that picks the interface, plus a CLI (`haul search firefox`, `haul check`, `haul --help`) |
+
+### How it works without PackageKit
+
+* **Reading** comes straight from the source. Haul parses pacman's sync/local databases itself, which is fast and works with any libalpm version. It uses the AUR RPC API, `dpkg-query`/`apt-cache`, `rpm`/`dnf`, `zypper --xmlout`, and the `flatpak` CLI. AppStream catalogs (Flathub, `archlinux-appstream-data`, Fedora/openSUSE app-info) supply names, icons, screenshots and categories. Installed apps without AppStream data get their name and icon from their `.desktop` file.
+* **Checking for updates on Arch** happens on a private copy of the databases, refreshed under `fakeroot` the way `checkupdates` does it. The system databases never change before a real `-Syu`, so a check can't cause a partial upgrade. Installs use `pacman -Syu --needed <pkg>` by default (configurable).
+* **Changes** run through `pkexec /usr/lib/haul/haul-helper <verb> <backend> …`. polkit action `org.haul.manage` uses `auth_admin_keep`, so you authenticate once per session of changes. `org.haul.refresh` (refreshing apt/zypper lists) needs no password for the active session.
+* **AUR builds** run paru as your user, never as root. paru elevates through `/usr/lib/haul/haul-sudo`, which forwards a restricted set of pacman operations to the helper. The PKGBUILD is shown for review before building (configurable).
+* **AppImages** are inspected without being run. Haul reads the ELF headers in Rust to find the squashfs payload and the `.upd_info` section, and extracts only the `.desktop` file and icon with `unsquashfs`. Updates support `zsync|…`, `gh-releases-zsync|…` (compared by SHA-1) and `gh-releases-direct|…` (compared by version). You can set an update source per app.
+* **"Restart recommended"** is raised when any of these is true: the running kernel's modules have disappeared; core packages (kernel, glibc, init/elogind, mesa, nvidia, microcode, …; editable list) were upgraded since boot according to `/var/log/pacman.log`; `/var/run/reboot-required` exists; `dnf needs-restarting -r` or `zypper needs-rebooting` says so; or Haul itself just updated such packages.
+
+### Tray
+
+`/etc/xdg/autostart/haul-tray.desktop` starts the tray at login on any desktop, with or without systemd. It checks every *N* hours (default 6, after a 2-minute login delay), shows up-to-date / updates / restart / checking states, and notifies when the set of updates changes. It shares `~/.local/state/haul/status.json` with the GUIs, so a check in either one updates both. Turning autostart off in Settings writes a per-user `Hidden=true` override.
+
+## Building
+
+```sh
+# Arch/Artix build deps: rust, gtk4, libadwaita, qt6-declarative, kirigami, clang
+cargo build --release              # everything
+cargo build --release -p haul-gtk  # skip Qt if Qt 6 dev files are missing
+cargo test -p haul-core
+```
+
+## Installing
+
+```sh
+sudo scripts/install.sh                      # into /usr
+DESTDIR=pkg PREFIX=/usr scripts/install.sh   # for packagers
+cd packaging/arch && makepkg -si             # Arch / Artix package
+```
+
+The helper must be at `/usr/lib/haul/haul-helper`, because the polkit policy refers to that path. Development builds find a `haul-helper` next to the executable, but polkit will then ask for a password on every action.
+
+## Configuration
+
+`~/.config/haul/config.toml` holds every option shown in Settings: toolkit, style, preferred source, check interval, notifications, reboot package list, tray behaviour, pacman/apt/dnf/zypper options, AUR (PKGBUILD review, extra paru flags), Flatpak scope and remote, AppImage folder, and so on.
+
+## Development aids
+
+```sh
+target/release/haul search gimp            # search every source
+target/release/haul check                  # same check the tray runs
+scripts/snapshot.sh /tmp/gtk.png HAUL_SNAPSHOT_PAGE=updates     # GTK, headless nested KWin
+QT_QPA_PLATFORM=offscreen HAUL_SNAPSHOT=/tmp/qt.png target/release/haul-qt
+```
+
+`HAUL_SNAPSHOT_SEARCH=<query>` and `HAUL_SNAPSHOT_DETAILS=<source>:<id>` work with both interfaces.

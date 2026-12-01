@@ -1,0 +1,8 @@
+[package]
+name = "haul-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Privileged helper for Haul, run through pkexec. Intentionally dependency free."
+
+[dependencies]

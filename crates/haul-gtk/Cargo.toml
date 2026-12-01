@@ -1,0 +1,15 @@
+[package]
+name = "haul-gtk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Haul GTK4 / libadwaita front-end"
+
+[dependencies]
+haul-core.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+async-channel = "2"

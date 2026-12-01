@@ -1,0 +1,14 @@
+[package]
+name = "haul-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Haul update notifier: tray icon, periodic checks and notifications"
+
+[dependencies]
+haul-core.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+notify-rust = "4"
