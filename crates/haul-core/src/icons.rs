@@ -6,7 +6,7 @@
 
 use crate::config::cache_dir;
 use crate::model::{Icon, Package, Update};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use md5::{Digest, Md5};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
