@@ -46,7 +46,7 @@ The AppImage bundles the GTK interface. Because the polkit policy is not install
 
 ### Tray
 
-`/etc/xdg/autostart/haul-tray.desktop` starts the tray at login on any desktop, with or without systemd. It checks every *N* hours (default 6, after a 2-minute login delay), shows up-to-date / updates / restart / checking states, and notifies when the set of updates changes. It shares `~/.local/state/haul/status.json` with the GUIs, so a check in either one updates both. Turning autostart off in Settings writes a per-user `Hidden=true` override.
+`/etc/xdg/autostart/haul-tray.desktop` starts the tray at login on any desktop, with or without systemd. It checks for updates as soon as it starts (retrying for a few minutes if the network is not up yet), then every *N* hours (default 6), shows up-to-date / updates / restart / checking states, and notifies when the set of updates changes. It shares `~/.local/state/haul/status.json` with the GUIs, so a check in either one updates both. Turning autostart off in Settings writes a per-user `Hidden=true` override.
 
 ## Building
 

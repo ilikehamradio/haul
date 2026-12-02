@@ -222,12 +222,10 @@ pub fn show(app: &Rc<App>) {
     p.set_title("Updates");
     p.set_name(Some("updates"));
     p.set_icon_name(Some("software-update-available-symbolic"));
-    let g = group(&p, "Automatic Checks", "Performed by the tray icon in the background");
+    let g = group(&p, "Automatic Checks", "The tray icon checks as soon as it starts, then repeats on this schedule");
     switch(&g, &cfg, "Check for Updates Automatically", "", |c| c.updates.check_automatically, |c, v| c.updates.check_automatically = v);
     spin(&g, &cfg, "Check Every (Hours)", "", 0.5, 168.0, 0.5, 1,
         |c| c.updates.check_interval_hours, |c, v| c.updates.check_interval_hours = v);
-    spin(&g, &cfg, "Delay After Login (Minutes)", "Wait before the first check so login stays fast", 0.0, 60.0, 1.0, 0,
-        |c| c.updates.startup_delay_minutes as f64, |c, v| c.updates.startup_delay_minutes = v as u32);
     let g = group(&p, "Sources to Check", "");
     if family == Family::Arch {
         switch(&g, &cfg, "AUR Packages", "", |c| c.updates.check_aur, |c, v| c.updates.check_aur = v);

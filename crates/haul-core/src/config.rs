@@ -74,7 +74,8 @@ pub struct UpdatesConfig {
     pub check_automatically: bool,
     /// Hours between checks.
     pub check_interval_hours: f64,
-    /// Delay after login before the first check, in minutes.
+    /// No longer used: the tray checks as soon as it starts. Kept so
+    /// existing config files still load.
     pub startup_delay_minutes: u32,
     /// Show a desktop notification when new updates appear.
     pub notify: bool,
