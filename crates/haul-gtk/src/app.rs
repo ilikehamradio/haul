@@ -2,7 +2,7 @@
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use haul_core::model::{Action, Event, Source, Transaction};
+use haul_core::model::{Action, Event, Source, SourceState, Transaction};
 use haul_core::Engine;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -124,6 +124,12 @@ impl App {
         status.set_wrap(true);
         let bar = gtk::ProgressBar::new();
         bar.set_pulse_step(0.08);
+        // One row per source when several update at once (Update All).
+        let sources_list = gtk::ListBox::new();
+        sources_list.add_css_class("boxed-list");
+        sources_list.set_selection_mode(gtk::SelectionMode::None);
+        sources_list.set_visible(false);
+        let source_rows: Rc<RefCell<Vec<(Source, SourceRow)>>> = Rc::new(RefCell::new(Vec::new()));
         let log_buf = gtk::TextBuffer::new(None);
         let log_view = gtk::TextView::with_buffer(&log_buf);
         log_view.set_editable(false);
@@ -145,6 +151,7 @@ impl App {
         close.set_visible(false);
         body.append(&status);
         body.append(&bar);
+        body.append(&sources_list);
         body.append(&expander);
         body.append(&close);
         tv.set_content(Some(&body));
@@ -160,10 +167,16 @@ impl App {
 
         let pulse = {
             let bar = bar.clone();
+            let rows = source_rows.clone();
             glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
                 // A pulse step of 0 marks determinate progress.
                 if bar.pulse_step() > 0.0 {
                     bar.pulse();
+                }
+                for (_, r) in rows.borrow().iter() {
+                    if r.bar.is_visible() && r.bar.pulse_step() > 0.0 {
+                        r.bar.pulse();
+                    }
                 }
                 glib::ControlFlow::Continue
             })
@@ -204,12 +217,33 @@ impl App {
                     }
                     Event::Status { text, fraction } => {
                         status.set_text(&text);
-                        match fraction {
-                            Some(f) => {
-                                bar.set_pulse_step(0.0);
-                                bar.set_fraction(f.clamp(0.0, 1.0));
+                        // With per-source rows the main bar shows the overall progress.
+                        if !sources_list.is_visible() {
+                            match fraction {
+                                Some(f) => {
+                                    bar.set_pulse_step(0.0);
+                                    bar.set_fraction(f.clamp(0.0, 1.0));
+                                }
+                                None => bar.set_pulse_step(0.08),
                             }
-                            None => bar.set_pulse_step(0.08),
+                        }
+                    }
+                    Event::Source { source, state } => {
+                        sources_list.set_visible(true);
+                        let mut rows = source_rows.borrow_mut();
+                        if !rows.iter().any(|(s, _)| *s == source) {
+                            let r = SourceRow::new(source);
+                            sources_list.append(&r.row);
+                            rows.push((source, r));
+                        }
+                        if let Some((_, r)) = rows.iter_mut().find(|(s, _)| *s == source) {
+                            r.set(&state);
+                        }
+                        // Overall progress: the mean of the sources that have work.
+                        let active: Vec<f64> = rows.iter().filter_map(|(_, r)| r.progress).collect();
+                        if !active.is_empty() {
+                            bar.set_pulse_step(0.0);
+                            bar.set_fraction(active.iter().sum::<f64>() / active.len() as f64);
                         }
                     }
                 }
@@ -387,5 +421,111 @@ impl App {
                 }
         }
         false
+    }
+}
+
+/// Name of a source in the progress list.
+fn lane_label(source: Source) -> &'static str {
+    match source {
+        Source::Native => "System Packages",
+        Source::Aur => "AUR",
+        Source::Flatpak => "Flatpak",
+        Source::AppImage => "AppImages",
+    }
+}
+
+/// A row in the progress dialog showing one source of an "Update All".
+struct SourceRow {
+    row: adw::ActionRow,
+    icon: gtk::Image,
+    spinner: gtk::Spinner,
+    bar: gtk::ProgressBar,
+    /// 0.0-1.0 for sources with work to do, `None` when skipped.
+    progress: Option<f64>,
+}
+
+impl SourceRow {
+    fn new(source: Source) -> SourceRow {
+        let row = adw::ActionRow::new();
+        row.set_use_markup(false);
+        row.set_title(lane_label(source));
+        row.set_subtitle_lines(1);
+        let icon = gtk::Image::new();
+        icon.set_pixel_size(16);
+        let spinner = gtk::Spinner::new();
+        spinner.set_visible(false);
+        let prefix = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        prefix.set_valign(gtk::Align::Center);
+        prefix.set_size_request(16, 16);
+        prefix.append(&icon);
+        prefix.append(&spinner);
+        row.add_prefix(&prefix);
+        let bar = gtk::ProgressBar::new();
+        bar.set_valign(gtk::Align::Center);
+        bar.set_size_request(120, -1);
+        bar.set_pulse_step(0.08);
+        bar.set_visible(false);
+        row.add_suffix(&bar);
+        SourceRow { row, icon, spinner, bar, progress: Some(0.0) }
+    }
+
+    fn show_icon(&self, name: &str, class: Option<&str>) {
+        self.spinner.stop();
+        self.spinner.set_visible(false);
+        self.icon.set_visible(true);
+        self.icon.set_icon_name(Some(name));
+        for c in ["success", "error", "dim-label"] {
+            self.icon.remove_css_class(c);
+        }
+        if let Some(c) = class {
+            self.icon.add_css_class(c);
+        }
+    }
+
+    fn set(&mut self, state: &SourceState) {
+        match state {
+            SourceState::Waiting(why) => {
+                self.show_icon("alarm-symbolic", Some("dim-label"));
+                self.row.set_subtitle(why);
+                self.bar.set_visible(false);
+                self.progress = Some(0.0);
+            }
+            SourceState::Running { text, fraction } => {
+                self.icon.set_visible(false);
+                self.spinner.set_visible(true);
+                self.spinner.start();
+                self.row.set_subtitle(text);
+                self.bar.set_visible(true);
+                match fraction {
+                    Some(f) => {
+                        self.bar.set_pulse_step(0.0);
+                        self.bar.set_fraction(f.clamp(0.0, 1.0));
+                        self.progress = Some(f.clamp(0.0, 1.0));
+                    }
+                    None => {
+                        self.bar.set_pulse_step(0.08);
+                        self.progress = Some(self.progress.unwrap_or(0.0));
+                    }
+                }
+            }
+            SourceState::Done => {
+                self.show_icon("object-select-symbolic", Some("success"));
+                self.row.set_subtitle("Updated");
+                self.bar.set_visible(false);
+                self.progress = Some(1.0);
+            }
+            SourceState::Failed(msg) => {
+                self.show_icon("emblem-important-symbolic", Some("error"));
+                self.row.set_subtitle(msg.lines().next().unwrap_or("Failed"));
+                self.bar.set_visible(false);
+                self.progress = Some(1.0);
+            }
+            SourceState::Skipped => {
+                self.show_icon("action-unavailable-symbolic", Some("dim-label"));
+                self.row.set_subtitle("Nothing to update");
+                self.bar.set_visible(false);
+                self.progress = None;
+            }
+        }
     }
 }

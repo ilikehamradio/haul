@@ -130,14 +130,33 @@ mod exec_tests {
     }
 }
 
-/// Fake long operation used only by the GUIs' snapshot mode (HAUL_SNAPSHOT)
-/// to render progress dialogs without touching the system.
+/// Fake "Update All" used only by the GUIs' snapshot mode (HAUL_SNAPSHOT)
+/// to render progress dialogs without touching the system: system packages
+/// then AUR in one lane, Flatpak in parallel, nothing to do for AppImages.
 pub fn demo_job(sink: crate::model::Sink) -> anyhow::Result<()> {
-    use crate::model::Event;
-    for i in 0..=200u32 {
-        sink(Event::Status { text: "Downloading packages".into(), fraction: Some(f64::from(i) / 200.0) });
-        sink(Event::Log(format!("( {i:>3}/200) downloading example-package-{i}-1-x86_64.pkg.tar.zst")));
-        std::thread::sleep(std::time::Duration::from_millis(150));
-    }
+    use crate::model::{Event, Source, SourceState};
+    use std::time::Duration;
+    let state = |source, state| sink(Event::Source { source, state });
+    state(Source::Native, SourceState::Waiting("Starting…".into()));
+    state(Source::Aur, SourceState::Waiting("Waits for system packages".into()));
+    state(Source::Flatpak, SourceState::Waiting("Starting…".into()));
+    state(Source::AppImage, SourceState::Skipped);
+    sink(Event::Status { text: "Updating 3 sources…".into(), fraction: None });
+    let run = |source: Source, what: &str, total: u32| {
+        for i in 1..=total {
+            let text = format!("Updating {what}-{i} ({i} of {total})");
+            state(source, SourceState::Running { text, fraction: Some(f64::from(i) / f64::from(total)) });
+            sink(Event::Log(format!("[{}] upgrading {what}-{i}", source.label())));
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        state(source, SourceState::Done);
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            run(Source::Native, "package", 200);
+            run(Source::Aur, "aur-package", 40);
+        });
+        s.spawn(|| run(Source::Flatpak, "org.example.App", 120));
+    });
     Ok(())
 }
