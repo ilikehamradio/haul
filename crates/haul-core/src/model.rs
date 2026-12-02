@@ -219,6 +219,21 @@ pub enum Event {
     Log(String),
     /// High level status text, optionally with a 0.0-1.0 fraction.
     Status { text: String, fraction: Option<f64> },
+    /// Progress of one source in an operation that updates several sources
+    /// at once ("Update All"), so front-ends can show a row per source.
+    Source { source: Source, state: SourceState },
+}
+
+/// State of one source during a multi-source operation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SourceState {
+    /// Will run once the sources it depends on are done.
+    Waiting(String),
+    Running { text: String, fraction: Option<f64> },
+    Done,
+    Failed(String),
+    /// Nothing to do for this source.
+    Skipped,
 }
 
 /// Callback used to report progress. Must be cheap; front-ends forward it to

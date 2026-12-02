@@ -91,6 +91,9 @@ pub struct Engine {
     catalog: SharedCatalog,
     catalog_loaded: Mutex<bool>,
     desktop_cache: Mutex<Option<(i64, Arc<HashMap<String, DesktopInfo>>)>>,
+    /// Serializes status-file updates between sources running in parallel
+    /// inside one process ("Update All"); other processes use the OpLock.
+    publish: Mutex<()>,
 }
 
 impl Engine {
@@ -105,6 +108,7 @@ impl Engine {
             catalog,
             catalog_loaded: Mutex::new(false),
             desktop_cache: Mutex::new(None),
+            publish: Mutex::new(()),
         }
     }
 
@@ -712,8 +716,13 @@ impl Engine {
     /// lock throughout, so a check cannot publish a result computed before
     /// the transaction finished.
     pub fn run(&self, tx: &Transaction, sink: Sink) -> Result<()> {
-        let Some(b) = self.backend(tx.source) else { bail!("{} support is disabled", tx.source.label()) };
         let (_lock, _) = Self::lock_waiting(sink);
+        self.run_unlocked(tx, sink)
+    }
+
+    /// [`Self::run`] for a caller that already holds the status lock.
+    fn run_unlocked(&self, tx: &Transaction, sink: Sink) -> Result<()> {
+        let Some(b) = self.backend(tx.source) else { bail!("{} support is disabled", tx.source.label()) };
         let before = Status::load();
         let reboot_pkgs: Vec<String> = before
             .updates
@@ -764,6 +773,8 @@ impl Engine {
         // Publish the effect right away, also after a failure (a transaction
         // can fail half-way) and for installs/removals (which can upgrade or
         // remove other packages): the tray and every window update at once.
+        // Sources updating in parallel publish one at a time.
+        let _publishing = self.publish.lock().unwrap_or_else(|p| p.into_inner());
         let mut st = Status::load();
         if result.is_ok() && tx.action == Action::Update {
             st.updates.retain(|u| !(u.source == tx.source && (tx.ids.is_empty() || tx.ids.contains(&u.id))));
@@ -775,23 +786,90 @@ impl Engine {
         result
     }
 
-    /// Update everything from every source, in a safe order.
+    /// Update everything from every source.
+    ///
+    /// Runs in three parallel lanes: system packages then AUR (sequential:
+    /// AUR packages build against the updated system, and are skipped if the
+    /// system update fails), Flatpak, and AppImages (both independent of the
+    /// system package manager and of each other). Each source reports its
+    /// own progress as [`Event::Source`]; log lines are prefixed with the
+    /// source name.
     pub fn update_all(&self, sink: Sink) -> Result<()> {
+        // One lock for the whole operation; the lanes run unlocked under it.
+        let (_lock, _) = Self::lock_waiting(sink);
         let st = Status::load();
-        let mut errors = Vec::new();
-        for src in [Source::Native, Source::Aur, Source::Flatpak, Source::AppImage] {
-            if self.backend(src).is_none() || (st.checked_at > 0 && st.count(src) == 0) {
+        let wanted = |src: Source| self.backend(src).is_some() && !(st.checked_at > 0 && st.count(src) == 0);
+        let lanes: [&[Source]; 3] = [&[Source::Native, Source::Aur], &[Source::Flatpak], &[Source::AppImage]];
+
+        let mut planned = Vec::new();
+        for src in Source::ALL {
+            if self.backend(src).is_none() {
                 continue;
             }
-            let tx = Transaction { source: src, action: Action::Update, ids: vec![] };
-            if let Err(e) = self.run(&tx, sink) {
-                sink(Event::Log(format!("{}: {e:#}", src.label())));
-                errors.push(format!("{}: {e:#}", src.label()));
-                if src == Source::Native {
-                    break; // don't build AUR packages against a half-updated system
-                }
+            let state = if !wanted(src) {
+                SourceState::Skipped
+            } else if src == Source::Aur && wanted(Source::Native) {
+                SourceState::Waiting("Waits for system packages".into())
+            } else {
+                SourceState::Waiting("Starting…".into())
+            };
+            if state != SourceState::Skipped {
+                planned.push(src);
             }
+            sink(Event::Source { source: src, state });
         }
+        let n = planned.len();
+        sink(Event::Status {
+            text: format!("Updating {n} source{}…", if n == 1 { "" } else { "s" }),
+            fraction: None,
+        });
+
+        let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for lane in lanes {
+                let errors = &errors;
+                let wanted = &wanted;
+                scope.spawn(move || {
+                    let mut system_failed = false;
+                    for &src in lane {
+                        if !wanted(src) {
+                            continue;
+                        }
+                        if src == Source::Aur && system_failed {
+                            let msg = "Not started because the system update failed".to_string();
+                            sink(Event::Source { source: src, state: SourceState::Failed(msg) });
+                            continue;
+                        }
+                        // Tag this source's output for the shared log and its own row.
+                        let lane_sink = move |e: Event| match e {
+                            Event::Log(line) => sink(Event::Log(format!("[{}] {line}", src.label()))),
+                            Event::Status { text, fraction } => {
+                                sink(Event::Source { source: src, state: SourceState::Running { text, fraction } })
+                            }
+                            other => sink(other),
+                        };
+                        sink(Event::Source {
+                            source: src,
+                            state: SourceState::Running { text: "Starting…".into(), fraction: None },
+                        });
+                        let tx = Transaction { source: src, action: Action::Update, ids: vec![] };
+                        match self.run_unlocked(&tx, &lane_sink) {
+                            Ok(()) => sink(Event::Source { source: src, state: SourceState::Done }),
+                            Err(e) => {
+                                let msg = format!("{e:#}");
+                                sink(Event::Log(format!("[{}] {msg}", src.label())));
+                                sink(Event::Source { source: src, state: SourceState::Failed(msg.clone()) });
+                                errors.lock().unwrap_or_else(|p| p.into_inner()).push(format!("{}: {msg}", src.label()));
+                                if src == Source::Native {
+                                    system_failed = true;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let errors = errors.into_inner().unwrap_or_else(|p| p.into_inner());
         if errors.is_empty() { Ok(()) } else { bail!(errors.join("\n")) }
     }
 

@@ -5,7 +5,7 @@ use cxx_qt::Threading;
 use cxx_qt_lib::QString;
 use haul_core::config::Config;
 use haul_core::engine::CATEGORIES;
-use haul_core::model::{Action, Event, Icon, Package, Source, Transaction, Update};
+use haul_core::model::{Action, Event, Icon, Package, Source, SourceState, Transaction, Update};
 use haul_core::status::Status;
 use haul_core::Engine;
 use serde_json::{Value, json};
@@ -126,6 +126,11 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "jobStatus"]
         fn job_status(self: Pin<&mut Backend>, text: QString, fraction: f64);
+        /// One source of a multi-source operation: state is waiting, running,
+        /// done, failed or skipped; fraction is -1 when unknown.
+        #[qsignal]
+        #[cxx_name = "jobSource"]
+        fn job_source(self: Pin<&mut Backend>, source: QString, state: QString, text: QString, fraction: f64);
         #[qsignal]
         #[cxx_name = "jobFinished"]
         fn job_finished(self: Pin<&mut Backend>, ok: bool, message: QString);
@@ -295,6 +300,19 @@ impl qobject::Backend {
                     Event::Log(l) => t2.queue(move |mut o| o.as_mut().job_log(QString::from(&l))),
                     Event::Status { text, fraction } => {
                         t2.queue(move |mut o| o.as_mut().job_status(QString::from(&text), fraction.unwrap_or(-1.0)))
+                    }
+                    Event::Source { source, state } => {
+                        let (state, text, fraction) = match state {
+                            SourceState::Waiting(why) => ("waiting", why, -1.0),
+                            SourceState::Running { text, fraction } => ("running", text, fraction.unwrap_or(-1.0)),
+                            SourceState::Done => ("done", String::new(), 1.0),
+                            SourceState::Failed(e) => ("failed", e, -1.0),
+                            SourceState::Skipped => ("skipped", String::new(), -1.0),
+                        };
+                        let source = source.as_str();
+                        t2.queue(move |mut o| {
+                            o.as_mut().job_source(QString::from(source), QString::from(state), QString::from(&text), fraction)
+                        })
                     }
                 };
             };

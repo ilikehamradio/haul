@@ -1,7 +1,7 @@
 //! `haul` — starts the right GUI for the desktop, or runs a CLI command.
 
 use haul_core::config::Toolkit;
-use haul_core::model::{Action, Event, Source, Transaction, human_size};
+use haul_core::model::{Action, Event, Source, SourceState, Transaction, human_size};
 use haul_core::{Config, Engine};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -83,6 +83,17 @@ fn cli_sink() -> &'static (dyn Fn(Event) + Send + Sync) {
             Some(f) => eprintln!(":: {text} ({:.0}%)", f * 100.0),
             None => eprintln!(":: {text}"),
         },
+        Event::Source { source, state } => {
+            let label = source.label();
+            match state {
+                SourceState::Waiting(why) => eprintln!(":: [{label}] waiting: {why}"),
+                SourceState::Running { text, fraction: Some(f) } => eprintln!(":: [{label}] {text} ({:.0}%)", f * 100.0),
+                SourceState::Running { text, fraction: None } => eprintln!(":: [{label}] {text}"),
+                SourceState::Done => eprintln!(":: [{label}] done"),
+                SourceState::Failed(e) => eprintln!(":: [{label}] failed: {}", e.lines().next().unwrap_or("")),
+                SourceState::Skipped => eprintln!(":: [{label}] nothing to update"),
+            }
+        }
     }
 }
 
