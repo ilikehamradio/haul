@@ -165,6 +165,15 @@ impl Backend for Aur {
         "paru"
     }
 
+    // AUR packages are pacman packages once installed.
+    fn state_paths(&self) -> Vec<std::path::PathBuf> {
+        self.pacman.state_paths()
+    }
+
+    fn installed_states(&self) -> Option<std::collections::HashMap<String, String>> {
+        self.pacman.installed_states()
+    }
+
     fn search(&self, query: &str, limit: usize) -> Result<Vec<Package>> {
         let t = terms(query);
         // The RPC accepts one keyword; use the longest and filter locally.
@@ -234,6 +243,8 @@ impl Backend for Aur {
                     download_size: None,
                     icon: Icon::Themed(r.name.clone()),
                     needs_reboot: reboot::is_reboot_package(&self.cfg, &r.name),
+                    state_key: String::new(),
+                    installed_state: None,
                 })
             })
             .collect();
@@ -245,6 +256,8 @@ impl Backend for Aur {
                         source: Source::Aur,
                         icon: Icon::Themed(name.clone()),
                         needs_reboot: reboot::is_reboot_package(&self.cfg, &name),
+                        state_key: String::new(),
+                        installed_state: None,
                         id: name.clone(),
                         name,
                         current_version: old,

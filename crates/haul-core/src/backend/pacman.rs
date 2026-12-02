@@ -188,6 +188,15 @@ impl Backend for Pacman {
         "pacman"
     }
 
+    fn state_paths(&self) -> Vec<PathBuf> {
+        vec![self.conf.db_path.join("local")]
+    }
+
+    fn installed_states(&self) -> Option<HashMap<String, String>> {
+        let local = alpmdb::read_local_db(&self.conf.db_path).ok()?;
+        Some(local.into_iter().map(|p| (p.name, p.version)).collect())
+    }
+
     fn search(&self, query: &str, limit: usize) -> Result<Vec<Package>> {
         let s = self.snapshot()?;
         let t = terms(query);
@@ -271,6 +280,8 @@ impl Backend for Pacman {
                         download_size: r.csize,
                         icon: Icon::Themed(l.name.clone()),
                         needs_reboot: reboot::is_reboot_package(&self.cfg, &l.name),
+                        state_key: String::new(),
+                        installed_state: None,
                     })
                 } else {
                     None

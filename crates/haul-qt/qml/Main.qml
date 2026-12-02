@@ -303,12 +303,21 @@ Kirigami.ApplicationWindow {
         ]
     }
 
+    // Stay in sync with the tray and other windows: whatever changes the
+    // shared status (a check, an update, updates applied outside Haul)
+    // shows here within two seconds.
+    property string statusStamp: backend.statusStamp()
     Timer {
-        // Pick up checks done by the tray.
-        interval: 30000
+        interval: 2000
         running: true
         repeat: true
-        onTriggered: if (!root.backend.busy) root.status = JSON.parse(root.backend.status())
+        onTriggered: {
+            const s = root.backend.statusStamp()
+            if (s !== root.statusStamp) {
+                root.statusStamp = s
+                root.status = JSON.parse(root.backend.status())
+            }
+        }
     }
 
     Component.onCompleted: {

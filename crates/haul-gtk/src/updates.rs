@@ -15,6 +15,8 @@ pub struct Updates {
     content: gtk::Box,
     checking_label: gtk::Label,
     checking: Cell<bool>,
+    /// Showing a check that another Haul process (the tray) is running.
+    remote_checking: Cell<bool>,
     page: adw::ViewStackPage,
 }
 
@@ -35,7 +37,7 @@ pub fn build(app: &Rc<App>, page_slot: impl FnOnce(&gtk::Widget) -> adw::ViewSta
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     stack.add_named(&content, Some("content"));
     let page = page_slot(stack.upcast_ref());
-    let u = Rc::new(Updates { widget: stack, content, checking_label, checking: Cell::new(false), page });
+    let u = Rc::new(Updates { widget: stack, content, checking_label, checking: Cell::new(false), remote_checking: Cell::new(false), page });
     {
         let (u2, a) = (u.clone(), app.clone());
         app.on_changed(move || u2.render(&a, &Status::load()));
@@ -46,6 +48,27 @@ pub fn build(app: &Rc<App>, page_slot: impl FnOnce(&gtk::Widget) -> adw::ViewSta
     let stale = haul_core::util::now_secs() - st.checked_at > 3600;
     if stale {
         u.check(app);
+    }
+    // Stay in sync with the tray and other windows: whatever changes the
+    // shared status (a check, an update, updates applied outside Haul) shows
+    // here within two seconds.
+    {
+        let (u2, a) = (u.clone(), app.clone());
+        let last = Cell::new(Status::modified());
+        gtk::glib::timeout_add_seconds_local(2, move || {
+            let m = Status::modified();
+            let changed = m != last.get();
+            // While showing someone else's check, also notice it ending
+            // without a result (that process crashed: its lock is gone).
+            if changed || u2.remote_checking.get() {
+                last.set(m);
+                u2.render(&a, &Status::load());
+                if changed {
+                    a.refresh_banner();
+                }
+            }
+            gtk::glib::ControlFlow::Continue
+        });
     }
     u
 }
@@ -89,6 +112,14 @@ impl Updates {
         if self.checking.get() {
             return;
         }
+        if st.checking() {
+            // The tray is checking: show that rather than its old result.
+            self.remote_checking.set(true);
+            self.checking_label.set_text("Checking for updates…");
+            self.widget.set_visible_child_name("checking");
+            return;
+        }
+        self.remote_checking.set(false);
         while let Some(c) = self.content.first_child() {
             self.content.remove(&c);
         }

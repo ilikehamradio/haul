@@ -20,6 +20,40 @@ pub struct RpmPkg {
 }
 
 /// Installed packages from the rpm database (shared with zypper).
+/// Package -> every installed EVR.arch, sorted and joined: several kernels
+/// (or multilib i686 + x86_64 copies) are installed side by side, and
+/// `rpm -qa` order is not something to rely on.
+pub fn rpm_states() -> Option<HashMap<String, String>> {
+    let out = exec::capture("rpm", &["-qa", "--qf", "%{NAME}\t%{EPOCH}:%{VERSION}-%{RELEASE}.%{ARCH}\n"], &[0]).ok()?;
+    Some(parse_rpm_states(&out))
+}
+
+fn parse_rpm_states(out: &str) -> HashMap<String, String> {
+    let mut m: HashMap<String, Vec<String>> = HashMap::new();
+    for l in out.lines() {
+        let Some((name, evra)) = l.split_once('\t') else { continue };
+        if name.is_empty() || name == "gpg-pubkey" {
+            continue;
+        }
+        m.entry(name.to_string()).or_default().push(evra.replace("(none):", "0:"));
+    }
+    m.into_iter()
+        .map(|(k, mut v)| {
+            v.sort();
+            (k, v.join(" "))
+        })
+        .collect()
+}
+
+/// The rpm database files (their location differs between distributions
+/// and rpm versions); written whenever packages change.
+pub fn rpmdb_paths() -> Vec<std::path::PathBuf> {
+    ["/usr/lib/sysimage/rpm", "/var/lib/rpm"]
+        .iter()
+        .flat_map(|d| ["rpmdb.sqlite", "Packages", "Packages.db"].map(|f| std::path::Path::new(d).join(f)))
+        .collect()
+}
+
 pub fn rpm_installed() -> Result<HashMap<String, RpmPkg>> {
     let out = exec::capture(
         "rpm",
@@ -180,6 +214,14 @@ impl Backend for Dnf {
         "dnf"
     }
 
+    fn state_paths(&self) -> Vec<std::path::PathBuf> {
+        super::dnf::rpmdb_paths()
+    }
+
+    fn installed_states(&self) -> Option<HashMap<String, String>> {
+        super::dnf::rpm_states()
+    }
+
     fn search(&self, query: &str, limit: usize) -> Result<Vec<Package>> {
         let t = terms(query);
         if t.is_empty() {
@@ -257,6 +299,8 @@ impl Backend for Dnf {
                 current_version: installed.get(&name).map(|r| r.evr.clone()).unwrap_or_default(),
                 icon: Icon::Themed(name.clone()),
                 needs_reboot: reboot::is_reboot_package(&self.cfg, &name),
+                state_key: String::new(),
+                installed_state: None,
                 id: name.clone(),
                 name,
                 new_version: new,
@@ -285,6 +329,27 @@ impl Backend for Dnf {
         let mut args = vec!["upgrade", "dnf"];
         args.extend(ids.iter().map(String::as_str));
         exec::privileged(&args, sink)
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    #[test]
+    fn rpm_states_are_order_independent_and_combine_versions() {
+        let a = "kernel-core\t0:6.17.1-300.fc45.x86_64\n\
+                 kernel-core\t0:6.16.9-300.fc45.x86_64\n\
+                 bash\t(none):5.3.0-2.fc45.x86_64\n\
+                 gpg-pubkey\t(none):abc-def.(none)\n\
+                 vim-data\t2:9.2.1302-3.fc45.noarch\n";
+        let b = "vim-data\t2:9.2.1302-3.fc45.noarch\n\
+                 kernel-core\t0:6.16.9-300.fc45.x86_64\n\
+                 bash\t(none):5.3.0-2.fc45.x86_64\n\
+                 kernel-core\t0:6.17.1-300.fc45.x86_64\n";
+        let (ma, mb) = (super::parse_rpm_states(a), super::parse_rpm_states(b));
+        assert_eq!(ma, mb);
+        assert_eq!(ma["kernel-core"], "0:6.16.9-300.fc45.x86_64 0:6.17.1-300.fc45.x86_64");
+        assert_eq!(ma["bash"], "0:5.3.0-2.fc45.x86_64", "no epoch reads as 0");
+        assert!(!ma.contains_key("gpg-pubkey"));
     }
 }
 

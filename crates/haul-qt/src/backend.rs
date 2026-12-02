@@ -58,6 +58,11 @@ pub mod qobject {
         // ------------------------------------------------- sync helpers
         #[qinvokable]
         fn status(self: &Backend) -> QString;
+        /// Cheap token that changes whenever the shared status does (or a
+        /// check starts/stops anywhere): poll it, reload `status` on change.
+        #[qinvokable]
+        #[cxx_name = "statusStamp"]
+        fn status_stamp(self: &Backend) -> QString;
         #[qinvokable]
         fn environment(self: &Backend) -> QString;
         #[qinvokable]
@@ -190,6 +195,8 @@ fn status_json(st: &Status) -> String {
     let total: u64 = st.updates.iter().filter_map(|u| u.download_size).sum();
     json!({
         "checkedAt": st.checked_at,
+        // A check is running in some Haul process (this one or the tray).
+        "checking": st.checking(),
         "checkedText": haul_core::util::relative_time(st.checked_at),
         "updates": st.updates.iter().map(|u| update_json(u, &label)).collect::<Vec<_>>(),
         "reboot": st.reboot_required,
@@ -319,6 +326,13 @@ impl qobject::Backend {
 
     fn status(&self) -> QString {
         QString::from(&status_json(&Status::load()))
+    }
+
+    fn status_stamp(&self) -> QString {
+        let m = Status::modified().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+        // `busy` alone is not enough: a crashed check leaves it set; the lock tells.
+        let checking = Status::load().checking();
+        QString::from(&format!("{m}:{checking}"))
     }
 
     fn environment(&self) -> QString {

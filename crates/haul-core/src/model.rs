@@ -179,6 +179,21 @@ pub struct Update {
     pub icon: Icon,
     /// Updating this package typically requires a reboot (kernel, init, libc...).
     pub needs_reboot: bool,
+    /// Key of the installed item this update applies to, when `id` alone is
+    /// not unique (a Flatpak ref installed per installation and branch).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub state_key: String,
+    /// Fingerprint of the installed item when the check ran (see
+    /// [`crate::backend::Backend::installed_states`]). When it changes, the
+    /// update was applied (or the item removed) and is no longer pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_state: Option<String>,
+}
+
+impl Update {
+    pub fn state_key(&self) -> &str {
+        if self.state_key.is_empty() { &self.id } else { &self.state_key }
+    }
 }
 
 /// What a transaction should do.

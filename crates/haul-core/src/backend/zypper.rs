@@ -64,6 +64,14 @@ impl Backend for Zypper {
         "zypper"
     }
 
+    fn state_paths(&self) -> Vec<std::path::PathBuf> {
+        super::dnf::rpmdb_paths()
+    }
+
+    fn installed_states(&self) -> Option<HashMap<String, String>> {
+        super::dnf::rpm_states()
+    }
+
     fn search(&self, query: &str, limit: usize) -> Result<Vec<Package>> {
         let t = terms(query);
         if t.is_empty() {
@@ -149,6 +157,8 @@ impl Backend for Zypper {
                     download_size: None,
                     icon: Icon::Themed(name.clone()),
                     needs_reboot: reboot::is_reboot_package(&self.cfg, &name),
+                    state_key: String::new(),
+                    installed_state: None,
                     id: name.clone(),
                     name,
                 })

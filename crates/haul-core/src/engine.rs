@@ -14,6 +14,7 @@ use crate::config::{Config, PreferredSource};
 use crate::distro::{Distro, Family};
 use crate::exec;
 use crate::model::*;
+use crate::oplock::OpLock;
 use crate::reboot;
 use crate::status::Status;
 use crate::util::now_secs;
@@ -68,6 +69,12 @@ pub struct UpdateReport {
     pub updates: Vec<Update>,
     pub reboot_required: Option<String>,
     pub errors: Vec<(Source, String)>,
+}
+
+impl UpdateReport {
+    pub fn from_status(st: &Status) -> UpdateReport {
+        UpdateReport { updates: st.updates.clone(), reboot_required: st.reboot_required.clone(), errors: st.errors.clone() }
+    }
 }
 
 /// What the front page shows.
@@ -589,11 +596,58 @@ impl Engine {
 
     /// Check every enabled source for updates, save the shared status file
     /// and return the result.
+    /// Check every enabled source for updates and publish the result in the
+    /// shared status. If another Haul process is checking or changing
+    /// software, waits for it; when that was a check, its fresh result is
+    /// used instead of checking again.
     pub fn check_updates(&self, sink: Sink) -> UpdateReport {
+        let requested = now_secs();
+        let (_lock, waited) = Self::lock_waiting(sink);
+        if waited {
+            let st = Status::load();
+            if st.checked_at >= requested {
+                return UpdateReport::from_status(&st);
+            }
+        }
+        self.check_locked(sink)
+    }
+
+    /// Like [`Self::check_updates`], but returns `None` right away when
+    /// another operation holds the lock (the tray tries again later).
+    pub fn try_check_updates(&self, sink: Sink) -> Option<UpdateReport> {
+        match OpLock::try_acquire() {
+            Ok(Some(_lock)) => Some(self.check_locked(sink)),
+            Ok(None) => None,
+            Err(e) => {
+                log::warn!("status lock unavailable ({e}); checking without it");
+                Some(self.check_locked(sink))
+            }
+        }
+    }
+
+    /// The shared-status lock, waiting (and saying so) when it is taken.
+    /// Second value: whether we had to wait. Without a usable lock file
+    /// (unwritable state directory) work goes ahead unlocked.
+    fn lock_waiting(sink: Sink) -> (Option<OpLock>, bool) {
+        match OpLock::try_acquire() {
+            Ok(Some(l)) => (Some(l), false),
+            Ok(None) => {
+                sink(Event::Status { text: "Waiting for another Haul operation to finish".into(), fraction: None });
+                (OpLock::acquire().ok(), true)
+            }
+            Err(e) => {
+                log::warn!("status lock unavailable: {e}");
+                (None, false)
+            }
+        }
+    }
+
+    fn check_locked(&self, sink: Sink) -> UpdateReport {
         let cfg = self.config();
-        let mut status = Status::load();
-        status.busy = true;
-        status.save();
+        let previous = Status::load();
+        let mut busy = previous.clone();
+        busy.busy = true;
+        busy.save();
 
         let mut report = UpdateReport::default();
         let wanted = |s: Source| match s {
@@ -602,16 +656,34 @@ impl Engine {
             Source::Flatpak => cfg.updates.check_flatpak,
             Source::AppImage => cfg.updates.check_appimage,
         };
+        let mut after: HashMap<Source, Option<HashMap<String, String>>> = HashMap::new();
         for src in self.enabled_sources().into_iter().filter(|s| wanted(*s)) {
             let Some(b) = self.backend(src) else { continue };
+            // What is installed when the check starts: anything that changes
+            // from here on (a terminal upgrade during the check) is caught
+            // by comparing with the state after the check, below.
+            let before = b.installed_states();
             match b.check_updates(sink) {
-                Ok(mut v) => report.updates.append(&mut v),
+                Ok(mut v) => {
+                    if let Some(states) = &before {
+                        for u in &mut v {
+                            u.installed_state = states.get(u.state_key()).cloned();
+                        }
+                    }
+                    if !v.is_empty() {
+                        after.insert(src, b.installed_states());
+                    }
+                    report.updates.append(&mut v)
+                }
                 Err(e) => {
                     sink(Event::Log(format!("{}: {e:#}", src.label())));
                     report.errors.push((src, format!("{e:#}")));
                 }
             }
         }
+        crate::status::prune_updates(&mut report.updates, &after);
+        // A source that failed keeps what was known about it.
+        crate::status::carry_over_failed(&mut report.updates, &previous.updates, &report.errors);
         // Nicer icons for native updates.
         let cat = self.catalog();
         let desktop = self.desktop_index();
@@ -625,20 +697,23 @@ impl Engine {
         }
         crate::icons::prepare_updates(&mut report.updates);
         report.reboot_required = if cfg.updates.reboot_notifications { reboot::reboot_required(&cfg) } else { None };
-        status = Status {
+        Status {
             checked_at: now_secs(),
             updates: report.updates.clone(),
             reboot_required: report.reboot_required.clone(),
             errors: report.errors.clone(),
             busy: false,
-        };
-        status.save();
+        }
+        .save();
         report
     }
 
-    /// Run a transaction, then refresh the shared status.
+    /// Run a transaction, then refresh the shared status. Holds the status
+    /// lock throughout, so a check cannot publish a result computed before
+    /// the transaction finished.
     pub fn run(&self, tx: &Transaction, sink: Sink) -> Result<()> {
         let Some(b) = self.backend(tx.source) else { bail!("{} support is disabled", tx.source.label()) };
+        let (_lock, _) = Self::lock_waiting(sink);
         let before = Status::load();
         let reboot_pkgs: Vec<String> = before
             .updates
@@ -683,20 +758,21 @@ impl Engine {
             Action::Remove => b.remove(&tx.ids, sink),
             Action::Update => b.update(&tx.ids, sink),
         };
-        result?;
-        if tx.action == Action::Update && !reboot_pkgs.is_empty() {
+        if result.is_ok() && tx.action == Action::Update && !reboot_pkgs.is_empty() {
             reboot::mark_reboot_needed(&format!("Updated: {}", reboot_pkgs.join(", ")));
         }
-        // Drop what was just handled from the shared status so the tray
-        // updates immediately; a full re-check happens on its next cycle.
-        let mut st = before;
-        if tx.action == Action::Update {
+        // Publish the effect right away, also after a failure (a transaction
+        // can fail half-way) and for installs/removals (which can upgrade or
+        // remove other packages): the tray and every window update at once.
+        let mut st = Status::load();
+        if result.is_ok() && tx.action == Action::Update {
             st.updates.retain(|u| !(u.source == tx.source && (tx.ids.is_empty() || tx.ids.contains(&u.id))));
-            // pacman always does a full upgrade; AUR packages stay pending.
         }
-        st.reboot_required = if self.config().updates.reboot_notifications { reboot::reboot_required(&self.config()) } else { None };
+        self.prune_status(&mut st);
+        let cfg = self.config();
+        st.reboot_required = if cfg.updates.reboot_notifications { reboot::reboot_required(&cfg) } else { None };
         st.save();
-        Ok(())
+        result
     }
 
     /// Update everything from every source, in a safe order.
@@ -717,6 +793,56 @@ impl Engine {
             }
         }
         if errors.is_empty() { Ok(()) } else { bail!(errors.join("\n")) }
+    }
+
+    /// Files whose modification time changes when installed items change,
+    /// for every enabled source (package databases, Flatpak installations,
+    /// AppImage files). Watched by the tray to call [`Self::prune_applied_updates`].
+    pub fn state_paths(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = Vec::new();
+        for src in self.enabled_sources() {
+            if let Some(b) = self.backend(src) {
+                for p in b.state_paths() {
+                    if !v.contains(&p) {
+                        v.push(p);
+                    }
+                }
+            }
+        }
+        v
+    }
+
+    /// Drop updates that are no longer pending because what they apply to
+    /// changed since the check: updated (by Haul or any other tool) or
+    /// removed. Works the same for every source: each update carries a
+    /// fingerprint of the installed item taken at check time, compared with
+    /// the current one. Reads local state only, no network.
+    ///
+    /// `Some(true)` when the status changed, `Some(false)` when nothing was
+    /// stale, `None` when another operation holds the status lock (try
+    /// again later: that operation publishes its own result).
+    pub fn prune_applied_updates(&self) -> Option<bool> {
+        let lock = match OpLock::try_acquire() {
+            Ok(Some(l)) => Some(l),
+            Ok(None) => return None,
+            Err(_) => None,
+        };
+        let mut st = Status::load();
+        let changed = self.prune_status(&mut st);
+        if changed {
+            st.save();
+        }
+        drop(lock);
+        Some(changed)
+    }
+
+    /// See [`Self::prune_applied_updates`]; the caller holds the lock and saves.
+    fn prune_status(&self, st: &mut Status) -> bool {
+        let mut current: HashMap<Source, Option<HashMap<String, String>>> = HashMap::new();
+        for u in st.updates.iter().filter(|u| u.installed_state.is_some()) {
+            current.entry(u.source).or_insert_with(|| self.backend(u.source).and_then(|b| b.installed_states()));
+        }
+        crate::status::prune_updates(&mut st.updates, &current) > 0
     }
 
     pub fn reboot_required(&self) -> Option<String> {

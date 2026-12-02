@@ -1091,6 +1091,34 @@ impl Backend for AppImage {
         "appimage"
     }
 
+    fn state_paths(&self) -> Vec<PathBuf> {
+        // The files themselves (rewritten in place) and their folders
+        // (replaced or deleted).
+        let mut v: Vec<PathBuf> = Vec::new();
+        for e in entries() {
+            if let Some(d) = e.path.parent()
+                && !v.iter().any(|p| p == d)
+            {
+                v.push(d.to_path_buf());
+            }
+            v.push(e.path);
+        }
+        v
+    }
+
+    fn installed_states(&self) -> Option<HashMap<String, String>> {
+        use std::os::unix::fs::MetadataExt;
+        Some(
+            entries()
+                .into_iter()
+                .filter_map(|e| {
+                    let m = std::fs::metadata(&e.path).ok()?;
+                    Some((e.id, format!("{}:{}:{}.{}", m.ino(), m.len(), m.mtime(), m.mtime_nsec())))
+                })
+                .collect(),
+        )
+    }
+
     fn search(&self, query: &str, limit: usize) -> Result<Vec<Package>> {
         let t = terms(query);
         Ok(entries().iter().filter(|e| score(&t, &e.name, &e.summary).is_some()).take(limit).map(|e| self.to_package(e)).collect())
@@ -1122,6 +1150,8 @@ impl Backend for AppImage {
                     download_size: None,
                     icon: e.icon.as_ref().map(|p| if p.starts_with('/') { Icon::File(p.clone()) } else { Icon::Themed(p.clone()) }).unwrap_or_default(),
                     needs_reboot: false,
+                    state_key: String::new(),
+                    installed_state: None,
                 }),
                 Ok(None) => {}
                 Err(err) => sink(Event::Log(format!("{}: {err:#}", e.name))),

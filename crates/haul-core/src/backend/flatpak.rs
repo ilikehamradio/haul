@@ -140,6 +140,21 @@ impl Backend for Flatpak {
         "flatpak"
     }
 
+    fn state_paths(&self) -> Vec<std::path::PathBuf> {
+        // flatpak touches `.changed` in an installation after every change.
+        let mut v = vec![std::path::PathBuf::from("/var/lib/flatpak/.changed")];
+        if let Some(d) = dirs::data_dir() {
+            v.push(d.join("flatpak/.changed"));
+        }
+        v
+    }
+
+    fn installed_states(&self) -> Option<std::collections::HashMap<String, String>> {
+        // Keyed like the updates' state_key: installation/id/branch -> active commit.
+        let out = exec::capture("flatpak", &["list", "--columns=application,branch,installation,active"], &[0]).ok()?;
+        Some(parse_states(&out))
+    }
+
     fn search(&self, query: &str, limit: usize) -> Result<Vec<Package>> {
         let cat = self.catalog.read().unwrap().clone();
         let installed = Self::list(true).unwrap_or_default();
@@ -246,6 +261,8 @@ impl Backend for Flatpak {
                     download_size: None,
                     icon: comp.map(|c| c.icon.clone()).unwrap_or(Icon::Themed(id.to_string())),
                     needs_reboot: false,
+                    state_key: format!("{inst}/{id}/{branch}"),
+                    installed_state: None,
                 });
             }
         }
@@ -322,8 +339,36 @@ impl Backend for Flatpak {
     }
 }
 
+/// `flatpak list --columns=application,branch,installation,active` ->
+/// "installation/id/branch" -> active commit (the key updates carry).
+fn parse_states(out: &str) -> std::collections::HashMap<String, String> {
+    out.lines()
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split('\t').map(str::trim).collect();
+            (c.len() >= 4 && !c[0].is_empty() && !c[3].is_empty()).then(|| (format!("{}/{}/{}", c[2], c[0], c[1]), c[3].to_string()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn states_are_keyed_per_installation_and_branch() {
+        // Real output shape (flatpak 1.18), including one ref in two branches
+        // and the same app installed per-user and system-wide.
+        let out = "org.winehq.Wine.gecko\tstable-25.08\tsystem\tf417a9543c7f\n\
+                   org.winehq.Wine.gecko\tstable-26.08\tsystem\t876d43e4ad32\n\
+                   com.github.tchx84.Flatseal\tstable\tuser\tef9fe38e9cb9\n\
+                   com.github.tchx84.Flatseal\tstable\tsystem\t0123456789ab\n\
+                   broken-line\n";
+        let m = super::parse_states(out);
+        assert_eq!(m.len(), 4);
+        assert_eq!(m["system/org.winehq.Wine.gecko/stable-25.08"], "f417a9543c7f");
+        assert_eq!(m["system/org.winehq.Wine.gecko/stable-26.08"], "876d43e4ad32");
+        assert_eq!(m["user/com.github.tchx84.Flatseal/stable"], "ef9fe38e9cb9");
+        assert_eq!(m["system/com.github.tchx84.Flatseal/stable"], "0123456789ab");
+    }
+
     #[test]
     fn sizes() {
         assert_eq!(super::parse_size("539.3\u{a0}MB"), Some(539_300_000));

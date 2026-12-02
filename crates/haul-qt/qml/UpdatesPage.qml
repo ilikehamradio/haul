@@ -10,6 +10,8 @@ Kirigami.ScrollablePage {
     title: "Updates"
     property var st: applicationWindow().status
     property bool checking: false
+    // This window's own check, or one the tray is running.
+    readonly property bool busyChecking: checking || (st.checking === true)
     property string progress: "Checking for updates…"
     readonly property var order: ["native", "aur", "flatpak", "appimage"]
     property var groups: order.map(s => ({ source: s, items: st.updates.filter(u => u.source === s) }))
@@ -36,11 +38,11 @@ Kirigami.ScrollablePage {
     }
 
     actions: [
-        Kirigami.Action { text: "Check Now"; icon.name: "view-refresh"; enabled: !page.checking; onTriggered: page.check() },
+        Kirigami.Action { text: "Check Now"; icon.name: "view-refresh"; enabled: !page.busyChecking; onTriggered: page.check() },
         Kirigami.Action {
             text: "Update All"
             icon.name: "system-software-update"
-            enabled: !page.checking && page.st.updates.length > 0
+            enabled: !page.busyChecking && page.st.updates.length > 0
             onTriggered: applicationWindow().job.start("Updating Everything", "update-all", "", "", () => {})
         }
     ]
@@ -49,15 +51,15 @@ Kirigami.ScrollablePage {
         spacing: Kirigami.Units.largeSpacing
 
         ColumnLayout {
-            visible: page.checking
+            visible: page.busyChecking
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Kirigami.Units.gridUnit * 6
-            QQC2.BusyIndicator { running: page.checking; Layout.alignment: Qt.AlignHCenter }
-            QQC2.Label { text: page.progress; opacity: 0.7; Layout.alignment: Qt.AlignHCenter }
+            QQC2.BusyIndicator { running: page.busyChecking; Layout.alignment: Qt.AlignHCenter }
+            QQC2.Label { text: page.checking ? page.progress : "Checking for updates…"; opacity: 0.7; Layout.alignment: Qt.AlignHCenter }
         }
 
         Kirigami.PlaceholderMessage {
-            visible: !page.checking && page.st.updates.length === 0
+            visible: !page.busyChecking && page.st.updates.length === 0
             Layout.fillWidth: true
             Layout.topMargin: Kirigami.Units.gridUnit * 4
             icon.name: page.st.checkedAt > 0 ? "checkmark" : "update-none"
@@ -67,7 +69,7 @@ Kirigami.ScrollablePage {
         }
 
         ColumnLayout {
-            visible: !page.checking && page.st.updates.length > 0
+            visible: !page.busyChecking && page.st.updates.length > 0
             Layout.fillWidth: true
             spacing: Kirigami.Units.largeSpacing
 

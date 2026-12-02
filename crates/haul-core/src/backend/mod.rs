@@ -39,6 +39,19 @@ pub trait Backend: Send + Sync {
     /// Update the given ids, or everything from this source when `ids` is empty.
     fn update(&self, ids: &[String], sink: Sink) -> Result<()>;
 
+    /// Files whose modification time changes whenever this source's
+    /// installed items change, by Haul or any other tool.
+    fn state_paths(&self) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+
+    /// Fingerprint of every installed item, keyed like [`Update::state_key`]
+    /// (installed version, deployed commit, file identity). Read locally,
+    /// no network. None when it cannot be determined.
+    fn installed_states(&self) -> Option<std::collections::HashMap<String, String>> {
+        None
+    }
+
     /// Map of package name -> desktop files it ships (installed packages only).
     /// Used to present installed apps nicely when no AppStream data exists.
     fn desktop_files(&self) -> std::collections::HashMap<String, Vec<std::path::PathBuf>> {

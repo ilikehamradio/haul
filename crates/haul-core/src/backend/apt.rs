@@ -57,6 +57,26 @@ impl Apt {
     }
 }
 
+/// Package -> every installed version/architecture, sorted and joined, so a
+/// multiarch package (libc6:amd64 + libc6:i386) has one stable fingerprint.
+/// Only packages actually installed count ("ii", "hi"; not "rc" leftovers).
+fn dpkg_states(out: &str) -> HashMap<String, String> {
+    let mut m: HashMap<String, Vec<String>> = HashMap::new();
+    for l in out.lines() {
+        let c: Vec<&str> = l.split('\t').collect();
+        if c.len() < 4 || c[0].as_bytes().get(1) != Some(&b'i') {
+            continue;
+        }
+        m.entry(c[1].to_string()).or_default().push(format!("{}:{}", c[2], c[3]));
+    }
+    m.into_iter()
+        .map(|(k, mut v)| {
+            v.sort();
+            (k, v.join(" "))
+        })
+        .collect()
+}
+
 fn parse_dpkg_query(out: &str) -> HashMap<String, Installed> {
     out.lines()
         .filter_map(|l| {
@@ -139,6 +159,15 @@ impl Backend for Apt {
 
     fn tool(&self) -> &'static str {
         "apt"
+    }
+
+    fn state_paths(&self) -> Vec<std::path::PathBuf> {
+        vec!["/var/lib/dpkg/status".into()]
+    }
+
+    fn installed_states(&self) -> Option<HashMap<String, String>> {
+        let out = exec::capture("dpkg-query", &["-W", "-f=${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n"], &[0]).ok()?;
+        Some(dpkg_states(&out))
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<Package>> {
@@ -235,6 +264,8 @@ impl Backend for Apt {
                 source: Source::Native,
                 icon: Icon::Themed(name.clone()),
                 needs_reboot: reboot::is_reboot_package(&self.cfg, &name),
+                state_key: String::new(),
+                installed_state: None,
                 id: name.clone(),
                 name,
                 current_version: old,
@@ -284,6 +315,26 @@ impl Backend for Apt {
             }
         }
         map
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    #[test]
+    fn dpkg_states_combine_multiarch_and_skip_removed() {
+        let out = "ii \tlibc6\t2.41-12\tamd64\n\
+                   ii \tlibc6\t2.41-12\ti386\n\
+                   rc \told-thing\t1.0\tamd64\n\
+                   hi \theld\t3.0\tall\n\
+                   ii \tnano\t8.4-1\tamd64\n";
+        let m = super::dpkg_states(out);
+        assert_eq!(m["libc6"], "2.41-12:amd64 2.41-12:i386");
+        assert_eq!(m["nano"], "8.4-1:amd64");
+        assert_eq!(m["held"], "3.0:all");
+        assert!(!m.contains_key("old-thing"), "config-files only is not installed");
+        // Order of dpkg's output must not matter.
+        let swapped = "ii \tlibc6\t2.41-12\ti386\nii \tlibc6\t2.41-12\tamd64\n";
+        assert_eq!(super::dpkg_states(swapped)["libc6"], m["libc6"]);
     }
 }
 
