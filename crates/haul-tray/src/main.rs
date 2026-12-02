@@ -12,7 +12,7 @@ use ksni::menu::{MenuItem, StandardItem};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 enum Cmd {
     CheckNow,
@@ -301,7 +301,6 @@ fn main() {
         }
     };
 
-    let started = Instant::now();
     // Unix time this session's tray started: the saved status survives
     // reboots, so one check per session is due even when the last one is
     // more recent than the interval. A check by the app counts too.
@@ -318,6 +317,10 @@ fn main() {
     let mut installed_stamp: Vec<(PathBuf, Option<SystemTime>)> = Vec::new();
     let mut shown_checking = false;
     let mut ticks: u32 = 0;
+    // At login the network may come up after the tray: when this session's
+    // check had errors, retry it a few times, a minute apart.
+    let mut startup_retries_left: u32 = STARTUP_RETRIES;
+    let mut retry_at: Option<i64> = None;
 
     loop {
         // Installed items changed (by Haul, a terminal, Gear Lever, ...) for
@@ -363,8 +366,8 @@ fn main() {
         }
 
         let interval = (cfg.updates.check_interval_hours.max(0.25) * 3600.0) as i64;
-        let warmed_up = started.elapsed() >= Duration::from_secs(cfg.updates.startup_delay_minutes as u64 * 60);
-        let due = check_due(cfg.updates.check_automatically, warmed_up, st.checked_at, session_start, now_secs(), interval);
+        let retry_due = retry_at.is_some_and(|t| now_secs() >= t);
+        let due = retry_due || check_due(cfg.updates.check_automatically, st.checked_at, session_start, now_secs(), interval);
         // A click is satisfied by any check that finished after it.
         if let Some(t) = check_requested
             && st.checked_at >= t
@@ -384,6 +387,15 @@ fn main() {
                 }
                 Some(report) => {
                     check_requested = None;
+                    retry_at = None;
+                    if !report.errors.is_empty() && startup_retries_left > 0 {
+                        startup_retries_left -= 1;
+                        retry_at = Some(now_secs() + RETRY_SECS);
+                        log::info!("update check had errors (network not ready?); retrying in {RETRY_SECS}s");
+                    } else if report.errors.is_empty() {
+                        // Retries are only for the start of a session.
+                        startup_retries_left = 0;
+                    }
                     let st = Status::load();
                     status_mtime = mtime(&Status::path());
                     let fp = st.fingerprint();
@@ -425,14 +437,20 @@ fn main() {
     handle.shutdown().wait();
 }
 
-/// Whether the automatic check is due. `checked_at` is when the last check
-/// (by anyone) finished, `session_start` when this tray started.
-fn check_due(automatic: bool, warmed_up: bool, checked_at: i64, session_start: i64, now: i64, interval: i64) -> bool {
-    automatic
-        && warmed_up
-        && (checked_at < session_start // not yet checked this session (status survives reboots)
-            || now - checked_at >= interval
-            || checked_at > now) // clock went backwards: don't wait for it to catch up
+/// Retries of a failed check at the start of a session, and their spacing.
+const STARTUP_RETRIES: u32 = 5;
+const RETRY_SECS: i64 = 60;
+
+/// Whether a check is due. `checked_at` is when the last check (by anyone)
+/// finished, `session_start` when this tray started.
+///
+/// The first check of every session runs immediately, whatever the
+/// settings: the user should know about updates as soon as they log in.
+/// After that, checks repeat every `interval` when automatic checks are on.
+fn check_due(automatic: bool, checked_at: i64, session_start: i64, now: i64, interval: i64) -> bool {
+    checked_at < session_start // not yet checked this session (status survives reboots)
+        || checked_at > now // clock went backwards: don't wait for it to catch up
+        || (automatic && now - checked_at >= interval)
 }
 
 #[cfg(test)]
@@ -441,36 +459,36 @@ mod tests {
     const H: i64 = 3600;
 
     #[test]
-    fn first_check_of_a_session_is_due_even_if_recent() {
-        // Checked 10 minutes before this login.
-        assert!(check_due(true, true, 1000 - 600, 1000, 1200, 6 * H));
+    fn checks_immediately_when_the_tray_starts() {
+        // Tray started at 1000; checked 10 minutes before this login.
+        assert!(check_due(true, 1000 - 600, 1000, 1000, 6 * H));
+    }
+
+    #[test]
+    fn startup_check_runs_even_with_automatic_checks_off() {
+        assert!(check_due(false, 1000 - 600, 1000, 1000, 6 * H));
+        assert!(check_due(false, 0, 1000, 1000, 6 * H));
     }
 
     #[test]
     fn a_check_by_the_app_this_session_counts() {
-        assert!(!check_due(true, true, 1100, 1000, 1200, 6 * H));
+        assert!(!check_due(true, 1100, 1000, 1200, 6 * H));
     }
 
     #[test]
     fn due_again_after_the_interval() {
-        assert!(!check_due(true, true, 2000, 1000, 2000 + 6 * H - 1, 6 * H));
-        assert!(check_due(true, true, 2000, 1000, 2000 + 6 * H, 6 * H));
+        assert!(!check_due(true, 2000, 1000, 2000 + 6 * H - 1, 6 * H));
+        assert!(check_due(true, 2000, 1000, 2000 + 6 * H, 6 * H));
     }
 
     #[test]
-    fn waits_for_the_startup_delay_and_respects_the_setting() {
-        assert!(!check_due(true, false, 0, 1000, 1200, 6 * H));
-        assert!(!check_due(false, true, 0, 1000, 99 * H, 6 * H));
-    }
-
-    #[test]
-    fn never_checked_is_due() {
-        assert!(check_due(true, true, 0, 1000, 1200, 6 * H));
+    fn no_periodic_checks_when_automatic_checks_are_off() {
+        assert!(!check_due(false, 2000, 1000, 2000 + 99 * H, 6 * H));
     }
 
     #[test]
     fn clock_going_backwards_does_not_stall_checks() {
         // Last check stamped "in the future" (clock was ahead, then corrected).
-        assert!(check_due(true, true, 50 * H, 10, 20 * H, 6 * H));
+        assert!(check_due(true, 50 * H, 10, 20 * H, 6 * H));
     }
 }

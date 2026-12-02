@@ -117,13 +117,11 @@ Kirigami.ScrollablePage {
             valueFromText: t => Math.round(parseFloat(t) * 2)
             onValueModified: page.set("updates.check_interval_hours", value / 2)
         }
-        QQC2.SpinBox {
-            Kirigami.FormData.label: "Delay after login:"
-            from: 0; to: 60
-            value: page.cfg.updates.startup_delay_minutes
-            textFromValue: v => v + " min"
-            valueFromText: t => parseInt(t)
-            onValueModified: page.set("updates.startup_delay_minutes", value)
+        QQC2.Label {
+            text: "The tray icon also checks as soon as it starts."
+            opacity: 0.7
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
         }
         QQC2.CheckBox {
             Kirigami.FormData.label: "Also check:"
