@@ -317,9 +317,10 @@ fn main() {
     let mut installed_stamp: Vec<(PathBuf, Option<SystemTime>)> = Vec::new();
     let mut shown_checking = false;
     let mut ticks: u32 = 0;
-    // At login the network may come up after the tray: when this session's
-    // check had errors, retry it a few times, a minute apart.
-    let mut startup_retries_left: u32 = STARTUP_RETRIES;
+    // The network may not be up when a check runs (at login, or right after
+    // resuming from suspend): when a check has errors, retry it a minute
+    // apart, up to MAX_RETRIES times, before waiting for the next interval.
+    let mut retries_left: u32 = MAX_RETRIES;
     let mut retry_at: Option<i64> = None;
 
     loop {
@@ -378,6 +379,10 @@ fn main() {
         if (check_requested.is_some() || due) && !others_checking {
             handle.update(|t| t.checking = true);
             log::info!("checking for updates");
+            // A scheduled or requested check starts a fresh round of retries.
+            if !retry_due {
+                retries_left = MAX_RETRIES;
+            }
             match engine.try_check_updates(null_sink()) {
                 None => {
                     // Another operation started meanwhile; it publishes its
@@ -388,13 +393,15 @@ fn main() {
                 Some(report) => {
                     check_requested = None;
                     retry_at = None;
-                    if !report.errors.is_empty() && startup_retries_left > 0 {
-                        startup_retries_left -= 1;
+                    if !report.errors.is_empty() && retries_left > 0 {
+                        retries_left -= 1;
                         retry_at = Some(now_secs() + RETRY_SECS);
-                        log::info!("update check had errors (network not ready?); retrying in {RETRY_SECS}s");
-                    } else if report.errors.is_empty() {
-                        // Retries are only for the start of a session.
-                        startup_retries_left = 0;
+                        log::info!(
+                            "update check had errors (network not ready?); retrying in {RETRY_SECS}s ({} of {MAX_RETRIES})",
+                            MAX_RETRIES - retries_left
+                        );
+                    } else if !report.errors.is_empty() {
+                        log::info!("update check still had errors after {MAX_RETRIES} retries; waiting for the next interval");
                     }
                     let st = Status::load();
                     status_mtime = mtime(&Status::path());
@@ -437,8 +444,9 @@ fn main() {
     handle.shutdown().wait();
 }
 
-/// Retries of a failed check at the start of a session, and their spacing.
-const STARTUP_RETRIES: u32 = 5;
+/// Retries of a check that had errors (e.g. no network yet after login or
+/// resume), and their spacing.
+const MAX_RETRIES: u32 = 10;
 const RETRY_SECS: i64 = 60;
 
 /// Whether a check is due. `checked_at` is when the last check (by anyone)
