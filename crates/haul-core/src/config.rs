@@ -92,6 +92,8 @@ pub struct UpdatesConfig {
     pub check_aur: bool,
     /// Include AppImage updates in checks (network heavy).
     pub check_appimage: bool,
+    /// Ask GitHub whether a newer Haul build is available.
+    pub check_haul: bool,
     /// Also check AUR -git/-svn devel packages via `paru -Qua --devel`.
     pub check_aur_devel: bool,
     /// Remove unused flatpak runtimes after updating.
@@ -116,6 +118,7 @@ impl Default for UpdatesConfig {
             check_flatpak: true,
             check_aur: true,
             check_appimage: true,
+            check_haul: true,
             check_aur_devel: false,
             flatpak_remove_unused: true,
             zypper_dist_upgrade: false,

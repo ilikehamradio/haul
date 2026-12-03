@@ -134,8 +134,8 @@ Kirigami.ApplicationWindow {
                 onTriggered: root.showSection("installed")
             },
             Kirigami.Action {
-                text: root.status.updates.length > 0 ? "Updates (" + root.status.updates.length + ")" : "Updates"
-                icon.name: root.status.updates.length > 0 ? "update-medium" : "update-none"
+                text: root.status.total > 0 ? "Updates (" + root.status.total + ")" : "Updates"
+                icon.name: root.status.total > 0 ? "update-medium" : "update-none"
                 checkable: true
                 checked: root.currentSection === "updates"
                 onTriggered: root.showSection("updates")

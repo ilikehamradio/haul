@@ -16,6 +16,7 @@ pub mod model;
 pub mod oplock;
 pub mod progress;
 pub mod reboot;
+pub mod selfupdate;
 pub mod status;
 pub mod util;
 pub mod vercmp;

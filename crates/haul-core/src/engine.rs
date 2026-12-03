@@ -69,11 +69,19 @@ pub struct UpdateReport {
     pub updates: Vec<Update>,
     pub reboot_required: Option<String>,
     pub errors: Vec<(Source, String)>,
+    /// A newer Haul build (reported only; Haul does not install it).
+    #[serde(default)]
+    pub haul_update: Option<crate::selfupdate::HaulUpdate>,
 }
 
 impl UpdateReport {
     pub fn from_status(st: &Status) -> UpdateReport {
-        UpdateReport { updates: st.updates.clone(), reboot_required: st.reboot_required.clone(), errors: st.errors.clone() }
+        UpdateReport {
+            updates: st.updates.clone(),
+            reboot_required: st.reboot_required.clone(),
+            errors: st.errors.clone(),
+            haul_update: st.haul_update().cloned(),
+        }
     }
 }
 
@@ -700,6 +708,20 @@ impl Engine {
                 }
         }
         crate::icons::prepare_updates(&mut report.updates);
+        report.haul_update = if cfg.updates.check_haul {
+            sink(Event::Status { text: "Checking for a new Haul build".into(), fraction: None });
+            match crate::selfupdate::check() {
+                Ok(h) => h,
+                Err(e) => {
+                    // Offline or rate limited: keep what was known.
+                    log::warn!("Haul update check failed: {e:#}");
+                    sink(Event::Log(format!("Haul: {e:#}")));
+                    previous.haul_update().cloned()
+                }
+            }
+        } else {
+            None
+        };
         report.reboot_required = if cfg.updates.reboot_notifications { reboot::reboot_required(&cfg) } else { None };
         Status {
             checked_at: now_secs(),
@@ -707,6 +729,7 @@ impl Engine {
             reboot_required: report.reboot_required.clone(),
             errors: report.errors.clone(),
             busy: false,
+            haul_update: report.haul_update.clone(),
         }
         .save();
         report

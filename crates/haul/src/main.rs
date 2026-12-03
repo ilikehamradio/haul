@@ -162,7 +162,12 @@ fn main() -> anyhow::Result<()> {
             for (s, e) in &r.errors {
                 eprintln!("error ({}): {e}", s.label());
             }
-            println!("{} updates", r.updates.len());
+            if let Some(h) = &r.haul_update {
+                println!("{:<9} {:<30} {} -> {} ({})", "haul", "Haul", h.current_version(), h.new_version(), h.summary());
+                println!("          {}", h.how_to_update());
+                println!("          {}", h.url);
+            }
+            println!("{} updates", r.updates.len() + usize::from(r.haul_update.is_some()));
             if let Some(r) = r.reboot_required {
                 println!("Reboot recommended: {r}");
             }
@@ -172,6 +177,9 @@ fn main() -> anyhow::Result<()> {
             println!("checked: {}", haul_core::util::relative_time(s.checked_at));
             for src in Source::ALL {
                 println!("  {:<15} {}", src.label(), s.count(src));
+            }
+            if let Some(h) = s.haul_update() {
+                println!("  {:<15} {} -> {} ({})", "Haul", h.current_version(), h.new_version(), h.summary());
             }
             if let Some(r) = s.reboot_required {
                 println!("reboot recommended: {r}");

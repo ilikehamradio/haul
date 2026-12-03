@@ -3,6 +3,7 @@
 
 use crate::config::state_dir;
 use crate::model::{Source, Update};
+use crate::selfupdate::HaulUpdate;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,9 @@ pub struct Status {
     /// A check or transaction is running (best effort, for the tray icon).
     #[serde(default)]
     pub busy: bool,
+    /// A newer Haul build (only reported, not installed by Haul).
+    #[serde(default)]
+    pub haul_update: Option<HaulUpdate>,
 }
 
 impl Status {
@@ -64,6 +68,16 @@ impl Status {
         std::fs::metadata(Self::path()).and_then(|m| m.modified()).ok()
     }
 
+    /// The newer Haul build, when it is news to the running Haul.
+    pub fn haul_update(&self) -> Option<&HaulUpdate> {
+        self.haul_update.as_ref().filter(|h| h.applies())
+    }
+
+    /// Everything pending: package updates plus a newer Haul.
+    pub fn total(&self) -> usize {
+        self.updates.len() + usize::from(self.haul_update().is_some())
+    }
+
     pub fn count(&self, source: Source) -> usize {
         self.updates.iter().filter(|u| u.source == source).count()
     }
@@ -71,6 +85,9 @@ impl Status {
     /// Fingerprint used to only notify when the set of updates changes.
     pub fn fingerprint(&self) -> String {
         let mut v: Vec<String> = self.updates.iter().map(|u| format!("{}:{}:{}", u.source.as_str(), u.id, u.new_version)).collect();
+        if let Some(h) = self.haul_update() {
+            v.push(format!("haul:{}", h.latest));
+        }
         v.sort();
         v.join(",")
     }

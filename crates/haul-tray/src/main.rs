@@ -90,17 +90,20 @@ fn open_gui(page: Option<&str>) {
 }
 
 fn summary(st: &Status) -> String {
-    let n = st.updates.len();
+    let n = st.total();
     if n == 0 {
         return "Your system is up to date".into();
     }
-    let parts: Vec<String> = Source::ALL
+    let mut parts: Vec<String> = Source::ALL
         .iter()
         .filter_map(|s| {
             let c = st.count(*s);
             (c > 0).then(|| format!("{c} {}", s.label()))
         })
         .collect();
+    if st.haul_update().is_some() {
+        parts.push("new Haul build".into());
+    }
     format!("{n} update{} available ({})", if n == 1 { "" } else { "s" }, parts.join(", "))
 }
 
@@ -127,7 +130,7 @@ impl ksni::Tray for HaulTray {
             i.checking
         } else if self.status.reboot_required.is_some() {
             i.reboot
-        } else if !self.status.updates.is_empty() {
+        } else if self.status.total() > 0 {
             i.available
         } else {
             i.current
@@ -136,7 +139,7 @@ impl ksni::Tray for HaulTray {
     }
 
     fn status(&self) -> ksni::Status {
-        let idle = self.status.updates.is_empty() && self.status.reboot_required.is_none() && !self.checking;
+        let idle = self.status.total() == 0 && self.status.reboot_required.is_none() && !self.checking;
         if idle && self.hide_when_current { ksni::Status::Passive } else { ksni::Status::Active }
     }
 
@@ -151,7 +154,7 @@ impl ksni::Tray for HaulTray {
 
     /// Left click: open Haul on Explore, or on Updates when updates are known.
     fn activate(&mut self, _x: i32, _y: i32) {
-        open_gui(if self.status.updates.is_empty() { None } else { Some("updates") });
+        open_gui(if self.status.total() == 0 { None } else { Some("updates") });
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -165,6 +168,20 @@ impl ksni::Tray for HaulTray {
                     label: format!("Restart recommended — {r}"),
                     enabled: false,
                     icon_name: "system-reboot".into(),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        if let Some(h) = self.status.haul_update() {
+            let url = h.url.clone();
+            items.push(
+                StandardItem {
+                    label: format!("New Haul build — {}", h.summary()),
+                    icon_name: "haul".into(),
+                    activate: Box::new(move |_| {
+                        let _ = Command::new("xdg-open").arg(&url).spawn();
+                    }),
                     ..Default::default()
                 }
                 .into(),
@@ -407,7 +424,7 @@ fn main() {
                     status_mtime = mtime(&Status::path());
                     let fp = st.fingerprint();
                     let changed = fp != last_fingerprint;
-                    if cfg.updates.notify && !report.updates.is_empty() && (changed || !cfg.updates.notify_only_on_change) {
+                    if cfg.updates.notify && st.total() > 0 && (changed || !cfg.updates.notify_only_on_change) {
                         notify_updates(&st);
                     }
                     if cfg.updates.reboot_notifications

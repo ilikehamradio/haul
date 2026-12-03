@@ -123,7 +123,7 @@ impl Updates {
         while let Some(c) = self.content.first_child() {
             self.content.remove(&c);
         }
-        let n = st.updates.len() as u32;
+        let n = st.total() as u32;
         self.page.set_badge_number(n);
         self.page.set_needs_attention(n > 0);
 
@@ -135,7 +135,7 @@ impl Updates {
             b
         };
 
-        if st.updates.is_empty() {
+        if n == 0 {
             let s = adw::StatusPage::new();
             s.set_vexpand(true);
             if st.checked_at == 0 {
@@ -182,6 +182,8 @@ impl Updates {
         check.set_valign(gtk::Align::Center);
         head.append(&check);
         let all = gtk::Button::with_label("Update All");
+        // Update All covers packages only; a new Haul build is installed by hand.
+        all.set_visible(!st.updates.is_empty());
         all.add_css_class("pill");
         all.add_css_class("suggested-action");
         all.set_valign(gtk::Align::Center);
@@ -204,6 +206,24 @@ impl Updates {
             lb.set_selection_mode(gtk::SelectionMode::None);
             lb.append(&note);
             body.append(&lb);
+        }
+
+        if let Some(h) = st.haul_update() {
+            let g = adw::PreferencesGroup::new();
+            g.set_title("Haul");
+            g.set_description(Some(&h.how_to_update()));
+            let r = adw::ActionRow::new();
+            r.set_use_markup(false);
+            r.set_title(&format!("New Haul build — {}", h.summary()));
+            r.set_subtitle(&format!("{} → {}", h.current_version(), h.new_version()));
+            let icon = gtk::Image::from_icon_name("haul");
+            icon.set_pixel_size(32);
+            r.add_prefix(&icon);
+            let b = gtk::LinkButton::with_label(&h.url, "Release Page");
+            b.set_valign(gtk::Align::Center);
+            r.add_suffix(&b);
+            g.add(&r);
+            body.append(&g);
         }
 
         for src in Source::ALL {

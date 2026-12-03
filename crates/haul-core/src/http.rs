@@ -22,6 +22,11 @@ pub fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T> {
     resp.body_mut().read_json::<T>().with_context(|| format!("decoding {url}"))
 }
 
+/// The request got a 404 from the server.
+pub fn is_not_found(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(404)))
+}
+
 pub fn get_text(url: &str) -> Result<String> {
     let mut resp = agent().get(url).call().with_context(|| format!("GET {url}"))?;
     Ok(resp.body_mut().with_config().limit(32 * 1024 * 1024).read_to_string()?)

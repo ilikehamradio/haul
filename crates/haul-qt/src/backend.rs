@@ -207,6 +207,13 @@ fn status_json(st: &Status) -> String {
         "reboot": st.reboot_required,
         "errors": st.errors.iter().map(|(s, e)| format!("{}: {}", s.label(), e.lines().next().unwrap_or(""))).collect::<Vec<_>>(),
         "downloadSize": if total > 0 { Some(haul_core::human_size(total)) } else { None },
+        "total": st.total(),
+        "haulUpdate": st.haul_update().map(|h| json!({
+            "title": format!("New Haul build — {}", h.summary()),
+            "versions": format!("{} → {}", h.current_version(), h.new_version()),
+            "howTo": h.how_to_update(),
+            "url": h.url,
+        })),
     })
     .to_string()
 }

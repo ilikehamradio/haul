@@ -59,7 +59,7 @@ Kirigami.ScrollablePage {
         }
 
         Kirigami.PlaceholderMessage {
-            visible: !page.busyChecking && page.st.updates.length === 0
+            visible: !page.busyChecking && page.st.total === 0
             Layout.fillWidth: true
             Layout.topMargin: Kirigami.Units.gridUnit * 4
             icon.name: page.st.checkedAt > 0 ? "checkmark" : "update-none"
@@ -69,13 +69,13 @@ Kirigami.ScrollablePage {
         }
 
         ColumnLayout {
-            visible: !page.busyChecking && page.st.updates.length > 0
+            visible: !page.busyChecking && page.st.total > 0
             Layout.fillWidth: true
             spacing: Kirigami.Units.largeSpacing
 
             Kirigami.Heading {
                 level: 1
-                text: page.st.updates.length + (page.st.updates.length === 1 ? " update available" : " updates available")
+                text: page.st.total + (page.st.total === 1 ? " update available" : " updates available")
             }
             QQC2.Label {
                 opacity: 0.7
@@ -87,6 +87,35 @@ Kirigami.ScrollablePage {
                 type: Kirigami.MessageType.Information
                 icon.name: "system-reboot"
                 text: "A restart will be recommended after updating: " + page.rebootNames.join(", ")
+            }
+
+            // A newer Haul build: reported only, installed by the user.
+            ColumnLayout {
+                visible: !!page.st.haulUpdate
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                Kirigami.Heading { level: 3; text: "Haul" }
+                QQC2.Label { text: page.st.haulUpdate ? page.st.haulUpdate.howTo : ""; opacity: 0.7; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.largeSpacing
+                    Kirigami.Icon {
+                        source: "haul"
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.medium
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.medium
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        QQC2.Label { text: page.st.haulUpdate ? page.st.haulUpdate.title : ""; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                        QQC2.Label { text: page.st.haulUpdate ? page.st.haulUpdate.versions : ""; opacity: 0.7; elide: Text.ElideRight; Layout.fillWidth: true }
+                    }
+                    QQC2.Button {
+                        text: "Release Page"
+                        icon.name: "internet-services"
+                        onClicked: Qt.openUrlExternally(page.st.haulUpdate.url)
+                    }
+                }
             }
 
             Repeater {

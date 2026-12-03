@@ -147,6 +147,11 @@ Kirigami.ScrollablePage {
             onToggled: page.set("updates.check_appimage", checked)
         }
         QQC2.CheckBox {
+            text: "New Haul builds (asks GitHub)"
+            checked: page.cfg.updates.check_haul
+            onToggled: page.set("updates.check_haul", checked)
+        }
+        QQC2.CheckBox {
             Kirigami.FormData.label: "Notifications:"
             text: "Notify when updates are available"
             checked: page.cfg.updates.notify

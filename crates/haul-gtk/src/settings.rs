@@ -234,6 +234,7 @@ pub fn show(app: &Rc<App>) {
     }
     switch(&g, &cfg, "Flatpak Applications and Runtimes", "", |c| c.updates.check_flatpak, |c, v| c.updates.check_flatpak = v);
     switch(&g, &cfg, "AppImages", "Uses the update information embedded in each AppImage", |c| c.updates.check_appimage, |c, v| c.updates.check_appimage = v);
+    switch(&g, &cfg, "New Haul Builds", "Asks GitHub whether a newer build of Haul is available", |c| c.updates.check_haul, |c, v| c.updates.check_haul = v);
     let g = group(&p, "Notifications", "");
     switch(&g, &cfg, "Notify When Updates Are Available", "", |c| c.updates.notify, |c, v| c.updates.notify = v);
     switch(&g, &cfg, "Only Notify About New Updates", "Stay quiet when the list did not change since the last check",
