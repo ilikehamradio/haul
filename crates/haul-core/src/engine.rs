@@ -735,6 +735,12 @@ impl Engine {
         report
     }
 
+    /// Update Haul itself from its source checkout (see
+    /// [`crate::selfupdate::install`]). The caller restarts the app after.
+    pub fn update_haul(&self, sink: Sink) -> Result<()> {
+        crate::selfupdate::install(sink)
+    }
+
     /// Run a transaction, then refresh the shared status. Holds the status
     /// lock throughout, so a check cannot publish a result computed before
     /// the transaction finished.

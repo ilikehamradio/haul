@@ -174,13 +174,18 @@ impl ksni::Tray for HaulTray {
             );
         }
         if let Some(h) = self.status.haul_update() {
-            let url = h.url.clone();
+            // Haul updates itself from the Updates page; packages and
+            // AppImages get the release page.
+            let url = (!h.installable()).then(|| h.url.clone());
             items.push(
                 StandardItem {
                     label: format!("New Haul build — {}", h.summary()),
                     icon_name: "haul".into(),
-                    activate: Box::new(move |_| {
-                        let _ = Command::new("xdg-open").arg(&url).spawn();
+                    activate: Box::new(move |_| match &url {
+                        Some(u) => {
+                            let _ = Command::new("xdg-open").arg(u).spawn();
+                        }
+                        None => open_gui(Some("updates")),
                     }),
                     ..Default::default()
                 }

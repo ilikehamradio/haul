@@ -50,8 +50,8 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadOrphans"]
         fn load_orphans(self: Pin<&mut Backend>);
-        /// kind: install | remove | update | update-all | clean-cache |
-        /// remove-orphans | appimage
+        /// kind: install | remove | update | update-all | update-haul |
+        /// clean-cache | remove-orphans | appimage
         #[qinvokable]
         fn run(self: Pin<&mut Backend>, kind: &QString, source: &QString, id: &QString);
 
@@ -88,6 +88,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "defaultRebootPackages"]
         fn default_reboot_packages(self: &Backend) -> QString;
+        /// After updating Haul: start the new build once this one quits
+        /// (QML quits right after).
+        #[qinvokable]
+        #[cxx_name = "relaunchAfterExit"]
+        fn relaunch_after_exit(self: &Backend);
 
         // ------------------------------------------------------ signals
         #[qsignal]
@@ -212,6 +217,7 @@ fn status_json(st: &Status) -> String {
             "title": format!("New Haul build — {}", h.summary()),
             "versions": format!("{} → {}", h.current_version(), h.new_version()),
             "howTo": h.how_to_update(),
+            "installable": h.installable(),
             "url": h.url,
         })),
     })
@@ -331,6 +337,7 @@ impl qobject::Backend {
                 "remove" => e.run(&tx(Action::Remove), &sink),
                 "update" => e.run(&tx(Action::Update), &sink),
                 "update-all" => e.update_all(&sink),
+                "update-haul" => e.update_haul(&sink),
                 "clean-cache" => e.clean_cache(&sink),
                 "remove-orphans" => e.remove_orphans(&sink),
                 "appimage" => e.install_appimage(&PathBuf::from(&id), &sink).map(|_| ()),
@@ -420,6 +427,10 @@ impl qobject::Backend {
 
     fn default_reboot_packages(&self) -> QString {
         QString::from(&json!(haul_core::reboot::DEFAULT_REBOOT_PACKAGES).to_string())
+    }
+
+    fn relaunch_after_exit(&self) {
+        haul_core::selfupdate::relaunch_after_exit("updates");
     }
 
     fn flatpak_remotes(&self) -> QString {

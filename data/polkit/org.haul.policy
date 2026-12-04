@@ -31,4 +31,18 @@
     <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/haul/haul-helper</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">refresh</annotate>
   </action>
+
+  <!-- Install a Haul build made from the user's source checkout. These are
+       programs built from files the user can change, so the password is
+       asked every time, never cached. -->
+  <action id="org.haul.self-install">
+    <description>Update Haul</description>
+    <message>Authentication is required to update Haul</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/haul/haul-self-install</annotate>
+  </action>
 </policyconfig>

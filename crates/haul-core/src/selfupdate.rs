@@ -1,11 +1,16 @@
 //! Is a newer Haul build available? Compares the commit this build was
 //! made from with the one GitHub's rolling "continuous" release was built
-//! from. Only says so: updating Haul is up to the user (install.sh, their
-//! package manager, or the AppImage updater).
+//! from. A build made from a source checkout updates itself (pull, build,
+//! install: see [`install`]); packages and AppImages point to the release
+//! page or their updater.
 
+use crate::exec;
 use crate::http;
-use anyhow::{Context, Result};
+use crate::model::{Event, Sink};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// GitHub repository the continuous release is published from.
 pub const REPO: &str = "ilikehamradio/haul";
@@ -15,6 +20,8 @@ const RELEASE_TAG: &str = "continuous";
 pub const COMMIT: &str = env!("HAUL_COMMIT");
 const BUILT_BY_CI: bool = !env!("HAUL_BUILT_BY_CI").is_empty();
 const SOURCE_DIR: &str = env!("HAUL_SOURCE_DIR");
+/// Root side of [`install`], with its own polkit action (password every time).
+const SELF_INSTALL: &str = "/usr/lib/haul/haul-self-install";
 
 /// A newer Haul build than the one running.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,9 +56,80 @@ impl HaulUpdate {
         format!("{} new commit{}", self.commits, if self.commits == 1 { "" } else { "s" })
     }
 
-    /// What the user does to update.
+    /// How this update is installed, for the user.
     pub fn how_to_update(&self) -> String {
         how_to_update()
+    }
+
+    /// Haul can install it itself (see [`install`]).
+    pub fn installable(&self) -> bool {
+        can_install()
+    }
+}
+
+/// The source checkout this build came from, when it was built there by
+/// install.sh (not by CI) and can update itself.
+fn checkout() -> Option<&'static Path> {
+    let dir = Path::new(SOURCE_DIR);
+    (!BUILT_BY_CI && std::env::var_os("APPIMAGE").is_none() && dir.join("scripts/install.sh").is_file()).then_some(dir)
+}
+
+/// Haul can pull, build and install its own update.
+pub fn can_install() -> bool {
+    checkout().is_some() && Path::new(SELF_INSTALL).is_file()
+}
+
+/// Update Haul from its source checkout: pull and build as the user
+/// (`install.sh --no-install`), then install as root through pkexec. The
+/// running app is left open (it restarts itself, see [`relaunch_after_exit`]);
+/// the tray is restarted by install.sh.
+pub fn install(sink: Sink) -> Result<()> {
+    let Some(dir) = checkout() else { bail!("this Haul was not built from a source checkout") };
+    if !Path::new(SELF_INSTALL).is_file() {
+        bail!("{SELF_INSTALL} is missing; run {}/scripts/install.sh once", dir.display());
+    }
+    if !exec::has("pkexec") {
+        bail!("pkexec (polkit) is required to update Haul");
+    }
+    let script = dir.join("scripts/install.sh");
+
+    sink(Event::Status { text: "Downloading and building the new Haul".into(), fraction: None });
+    let mut build = Command::new("sh");
+    build.arg(&script).args(["--no-install", "--strict"]);
+    // Started from the desktop menu, PATH may not include rustup's cargo.
+    if let Some(home) = dirs::home_dir() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        build.env("PATH", format!("{}:{path}", home.join(".cargo/bin").display()));
+    }
+    exec::stream(build, sink).context("building the new Haul")?;
+
+    sink(Event::Status { text: "Installing the new Haul".into(), fraction: None });
+    let mut inst = Command::new("pkexec");
+    inst.arg(SELF_INSTALL).arg(dir);
+    exec::stream(inst, sink).context("installing the new Haul")?;
+    Ok(())
+}
+
+/// Start Haul again on `page` once this process has exited (after it
+/// replaced itself). Call, then quit.
+pub fn relaunch_after_exit(page: &str) {
+    let haul = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("haul")))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("haul"));
+    let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2" --page "$3""#;
+    let r = Command::new("setsid")
+        .args(["-f", "sh", "-c", script, "sh"])
+        .arg(std::process::id().to_string())
+        .arg(haul)
+        .arg(page)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Err(e) = r {
+        log::error!("could not restart Haul: {e}");
     }
 }
 
@@ -63,11 +141,12 @@ fn how_to_update() -> String {
     if std::env::var_os("APPIMAGE").is_some() {
         return "Update the Haul AppImage with Gear Lever or AppImageUpdate.".into();
     }
-    let script = std::path::Path::new(SOURCE_DIR).join("scripts/install.sh");
-    if !BUILT_BY_CI && script.is_file() {
-        return format!("Run {} to update.", script.display());
+    match checkout() {
+        Some(dir) if can_install() => format!("Pulls, builds and installs from {}.", dir.display()),
+        // Built before Haul could update itself: the first time by hand.
+        Some(dir) => format!("Run {}/scripts/install.sh once; after that Haul updates itself.", dir.display()),
+        None => "Download the new package from the release page.".into(),
     }
-    "Download the new package from the release page.".into()
 }
 
 #[derive(Deserialize)]

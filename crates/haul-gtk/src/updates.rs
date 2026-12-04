@@ -182,14 +182,14 @@ impl Updates {
         check.set_valign(gtk::Align::Center);
         head.append(&check);
         let all = gtk::Button::with_label("Update All");
-        // Update All covers packages only; a new Haul build is installed by hand.
-        all.set_visible(!st.updates.is_empty());
+        let haul_installable = st.haul_update().is_some_and(|h| h.installable());
+        all.set_visible(!st.updates.is_empty() || haul_installable);
         all.add_css_class("pill");
         all.add_css_class("suggested-action");
         all.set_valign(gtk::Align::Center);
         {
-            let a = app.clone();
-            all.connect_clicked(move |_| a.run_job("Updating Everything", Job::UpdateAll, || {}));
+            let (a, packages) = (app.clone(), !st.updates.is_empty());
+            all.connect_clicked(move |_| if packages { a.update_everything() } else { a.update_haul() });
         }
         head.append(&all);
         body.append(&head);
@@ -219,6 +219,13 @@ impl Updates {
             let icon = gtk::Image::from_icon_name("haul");
             icon.set_pixel_size(32);
             r.add_prefix(&icon);
+            if h.installable() {
+                let b = gtk::Button::with_label("Update");
+                b.set_valign(gtk::Align::Center);
+                let a = app.clone();
+                b.connect_clicked(move |_| a.update_haul());
+                g.set_header_suffix(Some(&b));
+            }
             let b = gtk::LinkButton::with_label(&h.url, "Release Page");
             b.set_valign(gtk::Align::Center);
             r.add_suffix(&b);

@@ -5,8 +5,12 @@
 #   sudo scripts/install.sh        same; the build still runs as you, not root
 #
 # Options:
-#   --no-pull    don't fetch updates from git; build what's checked out
-#   --no-build   install what's already in target/release
+#   --no-pull     don't fetch updates from git; build what's checked out
+#   --no-build    install what's already in target/release
+#   --no-install  stop after building (used by Haul's own updater)
+#   --strict      fail when the checkout can't be updated from its remote,
+#                 instead of building it as it is
+#   --keep-app    leave open Haul windows running (the caller restarts itself)
 #
 # Each run: fast-forwards the checkout when it is clean and tracks a remote
 # branch, rebuilds (cargo skips unchanged code), replaces only the files
@@ -25,11 +29,17 @@ T=target/release
 
 do_pull=yes
 do_build=yes
+do_install=yes
+strict=no
+keep_app=no
 for a in "$@"; do
     case "$a" in
         --no-pull) do_pull=no ;;
         --no-build) do_build=no ;;
-        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        --no-install) do_install=no ;;
+        --strict) strict=yes ;;
+        --keep-app) keep_app=yes ;;
+        -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
         *) echo "unknown option: $a" >&2; exit 2 ;;
     esac
 done
@@ -40,6 +50,14 @@ fi
 
 say() { printf ':: %s\n' "$*"; }
 note() { printf '   %s\n' "$*"; }
+# The checkout can't be updated: a note, or with --strict an error.
+cannot_pull() {
+    if [ "$strict" = yes ]; then
+        echo "$1" >&2
+        exit 1
+    fi
+    note "$1"
+}
 
 # The person running the script (also when it runs under sudo).
 if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
@@ -64,13 +82,13 @@ as_user() {
 if [ "$do_pull" = yes ]; then
     say "Checking for updates"
     if ! as_user git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        note "Not a git checkout; building the files as they are."
+        cannot_pull "$repo is not a git checkout, so it can't be updated."
     elif ! upstream=$(as_user git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null); then
-        note "Branch $(as_user git -C "$repo" branch --show-current) has no remote branch to update from; building it as is."
+        cannot_pull "Branch $(as_user git -C "$repo" branch --show-current) in $repo has no remote branch to update from."
     elif [ -n "$(as_user git -C "$repo" status --porcelain --untracked-files=no)" ]; then
-        note "You have uncommitted changes, so nothing was pulled. Building your working copy."
+        cannot_pull "$repo has uncommitted changes, so nothing was pulled."
     elif ! as_user git -C "$repo" fetch --quiet; then
-        note "Could not reach the remote; building the current version."
+        cannot_pull "Could not reach the remote of $repo."
     else
         behind=$(as_user git -C "$repo" rev-list --count 'HEAD..@{u}')
         if [ "$behind" -eq 0 ]; then
@@ -78,7 +96,7 @@ if [ "$do_pull" = yes ]; then
         elif as_user git -C "$repo" merge --quiet --ff-only '@{u}'; then
             note "Updated to $(as_user git -C "$repo" log -1 --format='%h %s') ($behind new commit(s))."
         else
-            note "Your branch has diverged from $upstream, so it was not updated. Building your local version."
+            cannot_pull "Your branch in $repo has diverged from $upstream, so it was not updated."
         fi
     fi
 fi
@@ -101,6 +119,11 @@ if [ "$do_build" = yes ]; then
         echo "Build failed; the installed version was not changed." >&2
         exit 1
     fi
+fi
+
+if [ "$do_install" = no ]; then
+    say "Built; not installing (--no-install)."
+    exit 0
 fi
 
 # ------------------------------------------------- root for the install
@@ -129,6 +152,7 @@ manifest() {
     # The helper path is fixed: the polkit policy refers to it.
     printf '755\t%s\t%s\n' "$T/haul-helper" "$DESTDIR/usr/lib/haul/haul-helper"
     printf '755\t%s\t%s\n' data/haul-sudo "$DESTDIR/usr/lib/haul/haul-sudo"
+    printf '755\t%s\t%s\n' data/haul-self-install "$DESTDIR/usr/lib/haul/haul-self-install"
     printf '644\t%s\t%s\n' data/polkit/org.haul.policy "$DESTDIR/usr/share/polkit-1/actions/org.haul.policy"
     printf '644\t%s\t%s\n' data/applications/org.haul.Haul.desktop "$DESTDIR$PREFIX/share/applications/org.haul.Haul.desktop"
     printf '644\t%s\t%s\n' data/haul-tray.desktop "$DESTDIR/etc/xdg/autostart/haul-tray.desktop"
@@ -147,6 +171,10 @@ manage=no
 [ -z "$DESTDIR" ] && manage=yes
 
 running() { pgrep -u "$user_uid" -x "$1" >/dev/null 2>&1; }
+any_running() {
+    for p in "$@"; do running "$p" && return 0; done
+    return 1
+}
 
 # The user's desktop session environment (session bus, display), read from
 # a running process of that session. The session bus is not always
@@ -238,16 +266,21 @@ if [ "$manage" = yes ]; then
         echo "Haul is installing or updating software right now. Run this again when it has finished." >&2
         exit 1
     fi
+    # With --keep-app the open window is the one updating itself: it
+    # restarts on its own once this is done. Files are replaced by rename,
+    # so it keeps running the old copy until then.
+    close="haul-tray"
+    [ "$keep_app" = yes ] || close="haul-tray haul-gtk haul-qt"
     running haul-tray && tray_was_running=yes
-    { running haul-gtk || running haul-qt; } && app_was_running=yes
+    [ "$keep_app" = no ] && { running haul-gtk || running haul-qt; } && app_was_running=yes
     if [ "$tray_was_running" = yes ] || [ "$app_was_running" = yes ]; then
         say "Closing Haul"
-        for p in haul-tray haul-gtk haul-qt; do pkill -TERM -u "$user_uid" -x "$p" 2>/dev/null || true; done
+        for p in $close; do pkill -TERM -u "$user_uid" -x "$p" 2>/dev/null || true; done
         i=0
-        while [ $i -lt 10 ] && { running haul-tray || running haul-gtk || running haul-qt; }; do
+        while [ $i -lt 10 ] && any_running $close; do
             sleep 0.5; i=$((i + 1))
         done
-        for p in haul-tray haul-gtk haul-qt; do pkill -KILL -u "$user_uid" -x "$p" 2>/dev/null || true; done
+        for p in $close; do pkill -KILL -u "$user_uid" -x "$p" 2>/dev/null || true; done
     fi
 fi
 

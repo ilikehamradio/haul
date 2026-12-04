@@ -18,6 +18,15 @@ Kirigami.ScrollablePage {
                               .filter(g => g.items.length > 0)
     property var rebootNames: st.updates.filter(u => u.needs_reboot).map(u => u.name)
 
+    readonly property bool haulInstallable: !!st.haulUpdate && st.haulUpdate.installable
+    // Update Haul itself, then restart on this page running the new build.
+    function updateHaul() {
+        applicationWindow().job.start("Updating Haul", "update-haul", "", "", () => {
+            applicationWindow().backend.relaunchAfterExit()
+            Qt.quit()
+        })
+    }
+
     function check() {
         if (checking) return
         checking = true
@@ -42,8 +51,13 @@ Kirigami.ScrollablePage {
         Kirigami.Action {
             text: "Update All"
             icon.name: "system-software-update"
-            enabled: !page.busyChecking && page.st.updates.length > 0
-            onTriggered: applicationWindow().job.start("Updating Everything", "update-all", "", "", () => {})
+            enabled: !page.busyChecking && (page.st.updates.length > 0 || page.haulInstallable)
+            // Packages first, then Haul (the app restarts after it).
+            onTriggered: {
+                if (page.st.updates.length === 0) { page.updateHaul(); return }
+                const haul = page.haulInstallable
+                applicationWindow().job.start("Updating Everything", "update-all", "", "", () => { if (haul) page.updateHaul() })
+            }
         }
     ]
 
@@ -94,7 +108,15 @@ Kirigami.ScrollablePage {
                 visible: !!page.st.haulUpdate
                 Layout.fillWidth: true
                 Layout.topMargin: Kirigami.Units.largeSpacing
-                Kirigami.Heading { level: 3; text: "Haul" }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Kirigami.Heading { level: 3; text: "Haul"; Layout.fillWidth: true }
+                    QQC2.Button {
+                        visible: page.haulInstallable
+                        text: "Update"
+                        onClicked: page.updateHaul()
+                    }
+                }
                 QQC2.Label { text: page.st.haulUpdate ? page.st.haulUpdate.howTo : ""; opacity: 0.7; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 RowLayout {
                     Layout.fillWidth: true

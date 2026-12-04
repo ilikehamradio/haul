@@ -1,0 +1,32 @@
+#!/bin/sh
+# Install a Haul build made from a source checkout, for the user who asked.
+# Runs as root through pkexec; polkit asks for the administrator password
+# every time (action org.haul.self-install), since this installs programs
+# built from files the user can change.
+#
+#   pkexec /usr/lib/haul/haul-self-install <checkout>
+#
+# Haul has already pulled and built the checkout as the user
+# (scripts/install.sh --no-install); this only installs what was built.
+set -eu
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+die() { echo "haul-self-install: $*" >&2; exit 2; }
+
+uid=${PKEXEC_UID:-}
+[ -n "$uid" ] || die "run this through pkexec"
+user=$(getent passwd "$uid" | cut -d: -f1)
+[ -n "$user" ] || die "unknown user $uid"
+
+dir=${1:-}
+case "$dir" in
+    /*) ;;
+    *) die "the checkout must be an absolute path" ;;
+esac
+[ -f "$dir/scripts/install.sh" ] || die "$dir is not a Haul checkout"
+# Only the asking user's own checkout.
+[ "$(stat -c %u "$dir")" = "$uid" ] || die "$dir does not belong to $user"
+
+exec env SUDO_USER="$user" HAUL_INSTALL_ELEVATED=1 \
+    sh "$dir/scripts/install.sh" --no-pull --no-build --keep-app

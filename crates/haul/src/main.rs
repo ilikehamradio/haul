@@ -21,6 +21,7 @@ Commands:
   remove <source> <id>…   Remove packages
   update <source> [id…]  Update one source (all of it when no ids)
   upgrade                 Update everything
+  self-update             Update Haul from its source checkout
   appimage <file>         Integrate an AppImage (Gear Lever compatible)
   appimage-source <id> [url]  Set or clear an AppImage update source (shared with Gear Lever)
   category <id>           List a browse category with timings (e.g. development)
@@ -198,6 +199,7 @@ fn main() -> anyhow::Result<()> {
             engine().run(&tx, cli_sink())?;
         }
         "upgrade" => engine().update_all(cli_sink())?,
+        "self-update" => engine().update_haul(cli_sink())?,
         "appimage-source" => {
             let id = rest.first().ok_or_else(|| anyhow::anyhow!("usage: haul appimage-source <id> [url]"))?;
             engine().set_appimage_update_source(id, rest.get(1).cloned())?;

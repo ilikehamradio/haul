@@ -13,6 +13,8 @@ use std::sync::Arc;
 pub enum Job {
     Tx(Transaction),
     UpdateAll,
+    /// Haul itself, from its source checkout; the app restarts after.
+    UpdateHaul,
     CleanCache,
     RemoveOrphans,
     AppImage(PathBuf),
@@ -194,6 +196,7 @@ impl App {
             let r = match job {
                 Job::Tx(t) => engine.run(&t, &sink),
                 Job::UpdateAll => engine.update_all(&sink),
+                Job::UpdateHaul => engine.update_haul(&sink),
                 Job::CleanCache => engine.clean_cache(&sink),
                 Job::RemoveOrphans => engine.remove_orphans(&sink),
                 Job::AppImage(p) => engine.install_appimage(&p, &sink).map(|_| ()),
@@ -275,6 +278,29 @@ impl App {
             }
             app.changed();
             app.refresh_banner();
+        });
+    }
+
+    /// Update Haul itself, then restart on the Updates page running the
+    /// new build.
+    pub fn update_haul(self: &Rc<Self>) {
+        let app = self.clone();
+        self.run_job("Updating Haul", Job::UpdateHaul, move || {
+            haul_core::selfupdate::relaunch_after_exit("updates");
+            if let Some(a) = app.window.application() {
+                a.quit();
+            }
+        });
+    }
+
+    /// Update all packages, then Haul itself when it can (last: the app
+    /// restarts after it).
+    pub fn update_everything(self: &Rc<Self>) {
+        let app = self.clone();
+        self.run_job("Updating Everything", Job::UpdateAll, move || {
+            if haul_core::status::Status::load().haul_update().is_some_and(|h| h.installable()) {
+                app.update_haul();
+            }
         });
     }
 
