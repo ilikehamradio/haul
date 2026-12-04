@@ -137,8 +137,9 @@ jobs:
           name: haul-arch
           path: dist/*.pkg.tar.zst
 
-  # Rolling "continuous" pre-release from master. The AppImage's embedded
-  # update information points here, so zsync updates always find the newest build.
+  # Rolling "continuous" release from master, marked as the latest release.
+  # The AppImage's embedded update information and Haul's own update check
+  # point here, so they always find the newest build.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     needs: [ubuntu, deb-qt, rpm, arch]
@@ -158,7 +159,7 @@ jobs:
           ls -la artifacts
           gh release delete continuous --cleanup-tag --yes || true
           gh release create continuous artifacts/* \
-            --prerelease \
+            --latest \
             --target "$GITHUB_SHA" \
             --title "Continuous build" \
             --notes "Automatic build of ${GITHUB_SHA::7} from master.
