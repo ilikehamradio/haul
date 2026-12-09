@@ -85,6 +85,15 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "flatpakRemotes"]
         fn flatpak_remotes(self: &Backend) -> QString;
+        /// Remove an update from the list until a newer version comes out.
+        /// Returns an error message, or an empty string on success.
+        #[qinvokable]
+        #[cxx_name = "skipUpdate"]
+        fn skip_update(self: &Backend, source: &QString, key: &QString) -> QString;
+        /// Show every skipped update again (after the next check).
+        #[qinvokable]
+        #[cxx_name = "restoreSkipped"]
+        fn restore_skipped(self: &Backend) -> QString;
         #[qinvokable]
         #[cxx_name = "defaultRebootPackages"]
         fn default_reboot_packages(self: &Backend) -> QString;
@@ -195,6 +204,7 @@ fn update_json(u: &Update, native_label: &str) -> Value {
             json!(if u.source == Source::Native { native_label.to_string() } else { u.source.label().to_string() }),
         );
         o.insert("size".into(), json!(u.download_size.map(haul_core::human_size)));
+        o.insert("key".into(), json!(u.state_key()));
     }
     v
 }
@@ -213,6 +223,7 @@ fn status_json(st: &Status) -> String {
         "errors": st.errors.iter().map(|(s, e)| format!("{}: {}", s.label(), e.lines().next().unwrap_or(""))).collect::<Vec<_>>(),
         "downloadSize": if total > 0 { Some(haul_core::human_size(total)) } else { None },
         "total": st.total(),
+        "skipped": e.skipped_updates().len(),
         "haulUpdate": st.haul_update().map(|h| json!({
             "title": format!("New Haul build — {}", h.summary()),
             "versions": format!("{} → {}", h.current_version(), h.new_version()),
@@ -431,6 +442,18 @@ impl qobject::Backend {
 
     fn relaunch_after_exit(&self) {
         haul_core::selfupdate::relaunch_after_exit("updates");
+    }
+
+    fn skip_update(&self, source: &QString, key: &QString) -> QString {
+        let r = match Source::parse(&source.to_string()) {
+            Some(s) => engine().skip_update(s, &key.to_string()),
+            None => Err(anyhow::anyhow!("unknown source {source}")),
+        };
+        QString::from(&r.err().map(|e| format!("{e:#}")).unwrap_or_default())
+    }
+
+    fn restore_skipped(&self) -> QString {
+        QString::from(&engine().restore_skipped().err().map(|e| format!("{e:#}")).unwrap_or_default())
     }
 
     fn flatpak_remotes(&self) -> QString {

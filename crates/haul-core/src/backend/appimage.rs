@@ -1152,6 +1152,7 @@ impl Backend for AppImage {
                     needs_reboot: false,
                     state_key: String::new(),
                     installed_state: None,
+                    held_back: None,
                 }),
                 Ok(None) => {}
                 Err(err) => sink(Event::Log(format!("{}: {err:#}", e.name))),

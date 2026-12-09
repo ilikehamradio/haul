@@ -9,6 +9,7 @@
 //!   install <backend> [--sysupgrade] <pkg>...
 //!   remove <backend> [--recursive] <pkg>...
 //!   upgrade <backend> [--dup] [<pkg>...]
+//!   upgrade pacman [--hold <pkg>...]   (full -Syu leaving <pkg>s out)
 //!   refresh <backend>                 (allowed without a password by polkit)
 //!   clean-cache <backend> [<keep>]
 //!   remove-orphans <backend>
@@ -113,7 +114,7 @@ fn main() -> ExitCode {
     let pkgs: Vec<&str> = rest.iter().filter(|a| !a.starts_with("--")).map(String::as_str).collect();
     let has = |f: &str| flags.contains(&f);
 
-    let known_flags = ["--sysupgrade", "--recursive", "--dup"];
+    let known_flags = ["--sysupgrade", "--recursive", "--dup", "--hold"];
     if let Some(f) = flags.iter().find(|f| !known_flags.contains(f)) {
         return die(&format!("unknown flag {f}"));
     }
@@ -146,6 +147,15 @@ fn main() -> ExitCode {
             ("pacman", "upgrade") => {
                 let mut c = cmd("pacman")?;
                 c.args(["-Syu", "--noconfirm"]);
+                // Packages that cannot be upgraded yet, or that the user skipped.
+                if has("--hold") {
+                    if pkgs.is_empty() {
+                        return Err("--hold needs package names".into());
+                    }
+                    c.arg("--ignore").arg(pkgs.join(","));
+                } else if !pkgs.is_empty() {
+                    return Err("pacman upgrades the whole system; use --hold to leave packages out".into());
+                }
                 c
             }
             ("pacman", "refresh") => return Err("refreshing pacman databases alone would allow partial upgrades".into()),

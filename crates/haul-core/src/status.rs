@@ -82,6 +82,11 @@ impl Status {
         self.updates.iter().filter(|u| u.source == source).count()
     }
 
+    /// Updates from `source` that updating it would apply (not held back).
+    pub fn actionable(&self, source: Source) -> usize {
+        self.updates.iter().filter(|u| u.source == source && !u.is_held()).count()
+    }
+
     /// Fingerprint used to only notify when the set of updates changes.
     pub fn fingerprint(&self) -> String {
         let mut v: Vec<String> = self.updates.iter().map(|u| format!("{}:{}:{}", u.source.as_str(), u.id, u.new_version)).collect();
@@ -140,6 +145,7 @@ mod tests {
             needs_reboot: false,
             state_key: String::new(),
             installed_state: state.map(String::from),
+            held_back: None,
         }
     }
 

@@ -100,6 +100,35 @@ pub struct UpdatesConfig {
     pub flatpak_remove_unused: bool,
     /// openSUSE: use `zypper dup` instead of `zypper update` (Tumbleweed).
     pub zypper_dist_upgrade: bool,
+    /// Updates the user removed from the updates list. Each one is hidden
+    /// and left out of updates until a different version is offered.
+    pub skipped: Vec<SkippedUpdate>,
+}
+
+/// One update the user chose to skip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedUpdate {
+    pub source: crate::model::Source,
+    /// [`crate::model::Update::state_key`] of the skipped update.
+    pub key: String,
+    /// The skipped version; a newer one shows up again.
+    pub version: String,
+}
+
+impl SkippedUpdate {
+    pub fn of(u: &crate::model::Update) -> Self {
+        SkippedUpdate { source: u.source, key: u.state_key().to_string(), version: u.new_version.clone() }
+    }
+
+    pub fn matches(&self, u: &crate::model::Update) -> bool {
+        self.source == u.source && self.key == u.state_key() && self.version == u.new_version
+    }
+}
+
+impl UpdatesConfig {
+    pub fn is_skipped(&self, u: &crate::model::Update) -> bool {
+        self.skipped.iter().any(|s| s.matches(u))
+    }
 }
 
 impl Default for UpdatesConfig {
@@ -122,6 +151,7 @@ impl Default for UpdatesConfig {
             check_aur_devel: false,
             flatpak_remove_unused: true,
             zypper_dist_upgrade: false,
+            skipped: Vec::new(),
         }
     }
 }

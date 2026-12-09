@@ -188,11 +188,21 @@ pub struct Update {
     /// update was applied (or the item removed) and is no longer pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_state: Option<String>,
+    /// Why this update cannot be applied right now (the repository is in
+    /// the middle of a rebuild, or it depends on an update the user
+    /// skipped). Updating the source leaves it out; it stays listed until a
+    /// later check finds it installable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_back: Option<String>,
 }
 
 impl Update {
     pub fn state_key(&self) -> &str {
         if self.state_key.is_empty() { &self.id } else { &self.state_key }
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held_back.is_some()
     }
 }
 

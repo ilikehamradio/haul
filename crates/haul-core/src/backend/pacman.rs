@@ -8,7 +8,7 @@ use crate::model::{Event, Icon, Package, Sink, Source, Update};
 use crate::reboot;
 use crate::vercmp::vercmp;
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -177,6 +177,131 @@ impl Pacman {
         exec::stream(cmd, sink).context("refreshing package databases")?;
         Ok(tmp)
     }
+
+    /// Pending repository updates according to the databases in `dbpath`.
+    fn pending(&self, dbpath: &Path) -> Result<Vec<Update>> {
+        let sync = alpmdb::read_sync_dbs(&self.conf, dbpath);
+        let mut first: HashMap<&str, &DbPkg> = HashMap::new();
+        for p in &sync {
+            first.entry(p.name.as_str()).or_insert(p);
+        }
+        let local = alpmdb::read_local_db(&self.conf.db_path)?;
+        let mut ups: Vec<Update> = local
+            .iter()
+            .filter_map(|l| {
+                let r = first.get(l.name.as_str())?;
+                if vercmp(&r.version, &l.version).is_gt() && !self.conf.is_ignored(l) {
+                    Some(Update {
+                        source: Source::Native,
+                        id: l.name.clone(),
+                        name: l.name.clone(),
+                        current_version: l.version.clone(),
+                        new_version: r.version.clone(),
+                        origin: r.repo.clone(),
+                        download_size: r.csize,
+                        icon: Icon::Themed(l.name.clone()),
+                        needs_reboot: reboot::is_reboot_package(&self.cfg, &l.name),
+                        state_key: String::new(),
+                        installed_state: None,
+                        held_back: None,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        ups.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(ups)
+    }
+
+    /// Pending updates the user skipped, as name -> reason.
+    fn skipped(&self, ups: &[Update]) -> BTreeMap<String, String> {
+        ups.iter()
+            .filter(|u| self.cfg.updates.is_skipped(u))
+            .map(|u| (u.name.clone(), "Skipped".to_string()))
+            .collect()
+    }
+
+    /// Work out which upgrades to leave out so `pacman -Syu` can succeed.
+    ///
+    /// Repositories are sometimes caught mid-rebuild: a library is updated
+    /// before the packages linked against it are rebuilt, and pacman refuses
+    /// the whole upgrade ("installing protobuf breaks dependency
+    /// 'libprotobuf.so=36.1.0-64' required by libphonenumber"). This asks
+    /// pacman for the upgrade plan without root, holds back each package its
+    /// errors name, and asks again until the plan resolves. Holding one
+    /// package back can strand updates that need it; the next round catches
+    /// those too. `initial` (the user's skips) is held from the start.
+    ///
+    /// Returns name -> reason, including `initial`. Fails when pacman reports
+    /// an error that names no pending update, so the caller can let the real
+    /// upgrade report it.
+    fn plan_holds(
+        &self,
+        dbpath: &Path,
+        ups: &[Update],
+        initial: &BTreeMap<String, String>,
+        sink: Sink,
+    ) -> Result<BTreeMap<String, String>> {
+        let targets: HashSet<&str> = ups.iter().map(|u| u.name.as_str()).collect();
+        let mut held = initial.clone();
+        // Repository versions, read only when something breaks.
+        let sync: std::cell::OnceCell<HashMap<String, String>> = std::cell::OnceCell::new();
+        let why_broken = |by: &str| {
+            let sync = sync.get_or_init(|| {
+                let mut m = HashMap::new();
+                for p in alpmdb::read_sync_dbs(&self.conf, dbpath) {
+                    m.entry(p.name).or_insert(p.version);
+                }
+                m
+            });
+            broken_reason(by, self.local(by).map(|l| l.version).as_deref(), sync.get(by).map(String::as_str))
+        };
+        for _ in 0..16 {
+            let mut cmd = Command::new("pacman");
+            cmd.args(["-Su", "--print", "--print-format", "%n", "--dbpath"])
+                .arg(dbpath)
+                .args(["--logfile", "/dev/null"])
+                .env("LC_ALL", "C")
+                .stdin(std::process::Stdio::null());
+            if !held.is_empty() {
+                cmd.arg("--ignore").arg(held.keys().cloned().collect::<Vec<_>>().join(","));
+            }
+            let out = cmd.output().context("running pacman to plan the upgrade")?;
+            if out.status.success() {
+                for (name, why) in held.iter().filter(|(n, _)| !initial.contains_key(*n)) {
+                    sink(Event::Log(format!("Holding back {name}: {why}")));
+                }
+                return Ok(held);
+            }
+            // The "error:" line goes to stderr, the ":: ..." details to stdout.
+            let err = format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+            let found = blockers(&err, &targets, &held, initial, &why_broken);
+            if found.is_empty() {
+                bail!("{}", err.trim());
+            }
+            held.extend(found);
+        }
+        bail!("too many packages would have to be held back")
+    }
+
+    /// Holds to apply right before upgrading, against freshly refreshed
+    /// databases: the repository may have caught up since the last check.
+    fn holds_for_update(&self, sink: Sink) -> BTreeMap<String, String> {
+        let plan = || -> Result<BTreeMap<String, String>> {
+            let dbpath = self.refresh_private_dbs(sink)?;
+            let ups = self.pending(&dbpath)?;
+            let skipped = self.skipped(&ups);
+            self.plan_holds(&dbpath, &ups, &skipped, sink)
+        };
+        match plan() {
+            Ok(h) => h,
+            Err(e) => {
+                sink(Event::Log(format!("Could not work out which updates to hold back: {e:#}")));
+                BTreeMap::new()
+            }
+        }
+    }
 }
 
 impl Backend for Pacman {
@@ -259,36 +384,21 @@ impl Backend for Pacman {
 
     fn check_updates(&self, sink: Sink) -> Result<Vec<Update>> {
         let dbpath = self.refresh_private_dbs(sink)?;
-        let sync = alpmdb::read_sync_dbs(&self.conf, &dbpath);
-        let mut first: HashMap<&str, &DbPkg> = HashMap::new();
-        for p in &sync {
-            first.entry(p.name.as_str()).or_insert(p);
-        }
-        let local = alpmdb::read_local_db(&self.conf.db_path)?;
-        let mut ups: Vec<Update> = local
-            .iter()
-            .filter_map(|l| {
-                let r = first.get(l.name.as_str())?;
-                if vercmp(&r.version, &l.version).is_gt() && !self.conf.is_ignored(l) {
-                    Some(Update {
-                        source: Source::Native,
-                        id: l.name.clone(),
-                        name: l.name.clone(),
-                        current_version: l.version.clone(),
-                        new_version: r.version.clone(),
-                        origin: r.repo.clone(),
-                        download_size: r.csize,
-                        icon: Icon::Themed(l.name.clone()),
-                        needs_reboot: reboot::is_reboot_package(&self.cfg, &l.name),
-                        state_key: String::new(),
-                        installed_state: None,
-                    })
-                } else {
-                    None
+        let mut ups = self.pending(&dbpath)?;
+        if !ups.is_empty() {
+            let skipped = self.skipped(&ups);
+            match self.plan_holds(&dbpath, &ups, &skipped, sink) {
+                Ok(holds) => {
+                    for u in &mut ups {
+                        if !skipped.contains_key(&u.name) {
+                            u.held_back = holds.get(&u.name).cloned();
+                        }
+                    }
                 }
-            })
-            .collect();
-        ups.sort_by(|a, b| a.name.cmp(&b.name));
+                // The update will report pacman's own error.
+                Err(e) => sink(Event::Log(format!("Could not work out which updates to hold back: {e:#}"))),
+            }
+        }
         Ok(ups)
     }
 
@@ -313,8 +423,16 @@ impl Backend for Pacman {
     }
 
     fn update(&self, _ids: &[String], sink: Sink) -> Result<()> {
-        // Partial upgrades are unsupported on Arch: always a full -Syu.
-        exec::privileged(&["upgrade", "pacman"], sink)
+        // Partial upgrades are unsupported on Arch: always a full -Syu, minus
+        // what cannot be upgraded yet (see `plan_holds`) and what the user
+        // skipped. pacman's own --ignore keeps the rest consistent.
+        let holds = self.holds_for_update(sink);
+        let mut args = vec!["upgrade", "pacman"];
+        if !holds.is_empty() {
+            args.push("--hold");
+            args.extend(holds.keys().map(String::as_str));
+        }
+        exec::privileged(&args, sink)
     }
 
     fn desktop_files(&self) -> HashMap<String, Vec<PathBuf>> {
@@ -331,5 +449,131 @@ impl Backend for Pacman {
             }
         }
         map
+    }
+}
+
+/// Packages to hold back, with the reason, from pacman's error output.
+/// Only names in `targets` (pending updates) not already `held` count.
+fn blockers(
+    stderr: &str,
+    targets: &HashSet<&str>,
+    held: &BTreeMap<String, String>,
+    skipped: &BTreeMap<String, String>,
+    why_broken: &dyn Fn(&str) -> String,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut add = |name: &str, why: String| {
+        if targets.contains(name) && !held.contains_key(name) {
+            out.entry(name.to_string()).or_insert(why);
+        }
+    };
+    for line in stderr.lines() {
+        let line = line.trim().trim_start_matches(':').trim();
+        // installing NAME (VER) breaks dependency 'DEP' required by PKG
+        if let Some(rest) = line.strip_prefix("installing ")
+            && let Some((name, rest)) = rest.split_once(' ')
+            && let Some((_, by)) = rest.split_once(" required by ")
+        {
+            add(name, why_broken(by.trim()));
+        // unable to satisfy dependency 'DEP' required by PKG
+        } else if let Some(rest) = line.strip_prefix("unable to satisfy dependency '")
+            && let Some((dep, rest)) = rest.split_once('\'')
+            && let Some(by) = rest.trim().strip_prefix("required by ")
+        {
+            let dep_name = dep.split(['<', '>', '=']).next().unwrap_or(dep);
+            let why = if skipped.contains_key(dep_name) {
+                format!("Needs {dep}, which you skipped")
+            } else if held.contains_key(dep_name) {
+                format!("Needs {dep}, which is held back")
+            } else {
+                format!("Needs {dep}, which is not available yet")
+            };
+            add(by.trim(), why);
+        // A-VER-REL and B-VER-REL are in conflict [(...)]
+        } else if let Some((a, rest)) = line.split_once(" and ")
+            && let Some((b, _)) = rest.split_once(" are in conflict")
+        {
+            let (a, b) = (strip_version(a), strip_version(b));
+            add(a, format!("Conflicts with {b}"));
+            add(b, format!("Conflicts with {a}"));
+        }
+    }
+    out
+}
+
+/// Why upgrading would break `by`. Usually its rebuild has not reached the
+/// repository yet, which sorts itself out. But when the installed `by`
+/// sorts after the repository's (an epoch the repository dropped), pacman
+/// never takes the rebuild, and waiting does not help.
+fn broken_reason(by: &str, installed: Option<&str>, repo: Option<&str>) -> String {
+    match (installed, repo) {
+        (Some(l), Some(r)) if vercmp(l, r).is_gt() => format!(
+            "Would break {by}: the installed {by} {l} counts as newer than the repository's {r}, \
+             which is built for this update. Reinstall {by} from the repository to fix this"
+        ),
+        _ => format!("Would break {by}, which has not been rebuilt for it yet"),
+    }
+}
+
+/// "name-1.2-3" -> "name" (pkgver and pkgrel never contain '-').
+fn strip_version(s: &str) -> &str {
+    let s = s.trim();
+    s.rsplitn(3, '-').nth(2).unwrap_or(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set<'a>(v: &[&'a str]) -> HashSet<&'a str> {
+        v.iter().copied().collect()
+    }
+
+    fn plain(by: &str) -> String {
+        broken_reason(by, None, None)
+    }
+
+    #[test]
+    fn dropped_epoch_is_explained() {
+        let r = broken_reason("libphonenumber", Some("2:9.0.38-1"), Some("1:9.0.45-2"));
+        assert!(r.contains("Reinstall libphonenumber"), "{r}");
+        let r = broken_reason("libphonenumber", Some("2:9.0.38-1"), Some("2:9.0.38-1"));
+        assert!(r.contains("not been rebuilt"), "{r}");
+    }
+
+    #[test]
+    fn library_ahead_of_rebuilds_holds_the_library() {
+        let err = "error: failed to prepare transaction (could not satisfy dependencies)\n\
+                   :: installing protobuf (36.2-1) breaks dependency 'libprotobuf.so=36.1.0-64' required by libphonenumber\n";
+        let b = blockers(err, &set(&["protobuf", "vlc"]), &BTreeMap::new(), &BTreeMap::new(), &plain);
+        assert_eq!(b.keys().collect::<Vec<_>>(), ["protobuf"]);
+        assert!(b["protobuf"].contains("libphonenumber"));
+    }
+
+    #[test]
+    fn stranded_dependents_are_held_with_the_right_reason() {
+        let err = "warning: protobuf: ignoring package upgrade (36.1-1 => 36.2-1)\n\
+                   warning: cannot resolve \"protobuf=36.2\", a dependency of \"protobuf-c\"\n\
+                   :: unable to satisfy dependency 'protobuf=36.2' required by protobuf-c\n";
+        let mut held = BTreeMap::new();
+        held.insert("protobuf".to_string(), "x".to_string());
+        let b = blockers(err, &set(&["protobuf", "protobuf-c"]), &held, &BTreeMap::new(), &plain);
+        assert_eq!(b["protobuf-c"], "Needs protobuf=36.2, which is held back");
+        let b = blockers(err, &set(&["protobuf", "protobuf-c"]), &held, &held, &plain);
+        assert_eq!(b["protobuf-c"], "Needs protobuf=36.2, which you skipped");
+    }
+
+    #[test]
+    fn conflicts_hold_only_pending_updates() {
+        let err = ":: foo-1.0-1 and bar-git-r10.abc-2 are in conflict (baz)\n";
+        let b = blockers(err, &set(&["foo"]), &BTreeMap::new(), &BTreeMap::new(), &plain);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b["foo"], "Conflicts with bar-git");
+    }
+
+    #[test]
+    fn unrelated_errors_yield_nothing() {
+        let err = "error: failed to synchronize all databases (unable to lock database)\n";
+        assert!(blockers(err, &set(&["foo"]), &BTreeMap::new(), &BTreeMap::new(), &plain).is_empty());
     }
 }

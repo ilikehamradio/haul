@@ -134,6 +134,20 @@ impl Updates {
             b.connect_clicked(move |_| u.check(&a));
             b
         };
+        // Skipped updates come back with the next check.
+        let restore_btn = || {
+            let n = app.engine.skipped_updates().len();
+            (n > 0).then(|| {
+                let b = gtk::Button::with_label(&format!("Show {n} Skipped Update{} Again", if n == 1 { "" } else { "s" }));
+                b.add_css_class("flat");
+                let (u, a) = (self.clone(), app.clone());
+                b.connect_clicked(move |_| match a.engine.restore_skipped() {
+                    Ok(()) => u.check(&a),
+                    Err(e) => a.toast(&format!("{e:#}")),
+                });
+                b
+            })
+        };
 
         if n == 0 {
             let s = adw::StatusPage::new();
@@ -148,7 +162,13 @@ impl Updates {
             }
             let b = check_btn();
             b.set_halign(gtk::Align::Center);
-            s.set_child(Some(&b));
+            let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
+            buttons.append(&b);
+            if let Some(r) = restore_btn() {
+                r.set_halign(gtk::Align::Center);
+                buttons.append(&r);
+            }
+            s.set_child(Some(&buttons));
             self.content.append(&s);
             self.widget.set_visible_child_name("content");
             return;
@@ -183,12 +203,13 @@ impl Updates {
         head.append(&check);
         let all = gtk::Button::with_label("Update All");
         let haul_installable = st.haul_update().is_some_and(|h| h.installable());
-        all.set_visible(!st.updates.is_empty() || haul_installable);
+        let actionable = st.updates.iter().any(|u| !u.is_held());
+        all.set_visible(actionable || haul_installable);
         all.add_css_class("pill");
         all.add_css_class("suggested-action");
         all.set_valign(gtk::Align::Center);
         {
-            let (a, packages) = (app.clone(), !st.updates.is_empty());
+            let (a, packages) = (app.clone(), actionable);
             all.connect_clicked(move |_| if packages { a.update_everything() } else { a.update_haul() });
         }
         head.append(&all);
@@ -259,7 +280,16 @@ impl Updates {
                 let r = adw::ActionRow::new();
                 r.set_use_markup(false);
                 r.set_title(&u.name);
-                r.set_subtitle(&format!("{} → {}", u.current_version, u.new_version));
+                match &u.held_back {
+                    Some(why) => {
+                        r.set_subtitle(&format!("{} → {}\nHeld back: {why}", u.current_version, u.new_version));
+                        let l = gtk::Label::new(Some("held back"));
+                        l.add_css_class("badge");
+                        l.set_tooltip_text(Some(why));
+                        r.add_suffix(&l);
+                    }
+                    None => r.set_subtitle(&format!("{} → {}", u.current_version, u.new_version)),
+                }
                 r.add_prefix(&icon_image(&u.icon, 32));
                 if u.needs_reboot {
                     let l = gtk::Label::new(Some("restart"));
@@ -284,9 +314,29 @@ impl Updates {
                     });
                     r.add_suffix(&one);
                 }
+                let skip = gtk::Button::from_icon_name("list-remove-symbolic");
+                skip.set_tooltip_text(Some("Skip this version (remove it from the list until a newer one comes out)"));
+                skip.add_css_class("flat");
+                skip.set_valign(gtk::Align::Center);
+                {
+                    let (u2, a, s, key, n) = (self.clone(), app.clone(), src, u.state_key().to_string(), u.name.clone());
+                    skip.connect_clicked(move |_| match a.engine.skip_update(s, &key) {
+                        Ok(()) => {
+                            a.toast(&format!("Skipped {n}"));
+                            u2.render(&a, &Status::load());
+                            a.refresh_banner();
+                        }
+                        Err(e) => a.toast(&format!("{e:#}")),
+                    });
+                }
+                r.add_suffix(&skip);
                 g.add(&r);
             }
             body.append(&g);
+        }
+        if let Some(b) = restore_btn() {
+            b.set_halign(gtk::Align::Center);
+            body.append(&b);
         }
 
         let scroll = gtk::ScrolledWindow::new();

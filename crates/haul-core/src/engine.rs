@@ -10,7 +10,7 @@ use crate::backend::flatpak::Flatpak;
 use crate::backend::pacman::Pacman;
 use crate::backend::zypper::Zypper;
 use crate::backend::{Backend, terms};
-use crate::config::{Config, PreferredSource};
+use crate::config::{Config, PreferredSource, SkippedUpdate};
 use crate::distro::{Distro, Family};
 use crate::exec;
 use crate::model::*;
@@ -696,6 +696,22 @@ impl Engine {
         crate::status::prune_updates(&mut report.updates, &after);
         // A source that failed keeps what was known about it.
         crate::status::carry_over_failed(&mut report.updates, &previous.updates, &report.errors);
+        // Hide what the user skipped, and forget skips that no longer apply
+        // (a newer version came out, or the update was applied elsewhere).
+        // Sources that failed to check keep theirs.
+        let failed: Vec<Source> = report.errors.iter().map(|(s, _)| *s).collect();
+        let checked = |s: Source| wanted(s) && self.backend(s).is_some() && !failed.contains(&s);
+        let skipped: Vec<SkippedUpdate> = cfg
+            .updates
+            .skipped
+            .iter()
+            .filter(|s| !checked(s.source) || report.updates.iter().any(|u| s.matches(u)))
+            .cloned()
+            .collect();
+        report.updates.retain(|u| !cfg.updates.is_skipped(u));
+        if skipped != cfg.updates.skipped {
+            let _ = self.store_skipped(|v| v.retain(|s| skipped.contains(s)));
+        }
         // Nicer icons for native updates.
         let cat = self.catalog();
         let desktop = self.desktop_index();
@@ -735,6 +751,45 @@ impl Engine {
         report
     }
 
+    /// Remove an update from the updates list: it stays hidden, and is left
+    /// out when its source is updated, until a different version is offered.
+    pub fn skip_update(&self, source: Source, key: &str) -> Result<()> {
+        // Called from front-end threads: do not wait behind a running update.
+        let Ok(Some(_lock)) = OpLock::try_acquire() else { bail!("Haul is busy; try again when the current operation finishes") };
+        let mut st = Status::load();
+        let Some(u) = st.updates.iter().find(|u| u.source == source && u.state_key() == key).cloned() else {
+            bail!("{key} is no longer in the updates list");
+        };
+        self.store_skipped(|v| {
+            let s = SkippedUpdate::of(&u);
+            if !v.contains(&s) {
+                v.push(s);
+            }
+        })?;
+        st.updates.retain(|x| !(x.source == source && x.state_key() == key));
+        st.save();
+        Ok(())
+    }
+
+    /// Updates currently skipped (see [`Self::skip_update`]).
+    pub fn skipped_updates(&self) -> Vec<SkippedUpdate> {
+        self.config().updates.skipped
+    }
+
+    /// Show every skipped update again. They come back with the next check.
+    pub fn restore_skipped(&self) -> Result<()> {
+        self.store_skipped(Vec::clear)
+    }
+
+    /// Edit the skipped list on the config as saved (another process may
+    /// have changed other settings since this one loaded it).
+    fn store_skipped(&self, edit: impl FnOnce(&mut Vec<SkippedUpdate>)) -> Result<()> {
+        let mut cfg = Config::try_load().unwrap_or_else(|_| self.config());
+        edit(&mut cfg.updates.skipped);
+        cfg.save()?;
+        self.set_config_in_memory(cfg)
+    }
+
     /// Update Haul itself from its source checkout (see
     /// [`crate::selfupdate::install`]). The caller restarts the app after.
     pub fn update_haul(&self, sink: Sink) -> Result<()> {
@@ -749,15 +804,39 @@ impl Engine {
         self.run_unlocked(tx, sink)
     }
 
+    /// The ids a transaction acts on. Updating a whole source while some of
+    /// its updates are skipped becomes an update of the rest by id; pacman
+    /// is the exception, as it always upgrades as a whole and leaves skipped
+    /// packages out itself. None when nothing is left to update.
+    fn update_targets(&self, tx: &Transaction, before: &Status) -> Option<Vec<String>> {
+        if tx.action != Action::Update || !tx.ids.is_empty() {
+            return Some(tx.ids.clone());
+        }
+        let narrow = self.backend(tx.source).is_some_and(|b| b.tool() != "pacman")
+            && self.config().updates.skipped.iter().any(|s| s.source == tx.source);
+        if !narrow {
+            return Some(Vec::new());
+        }
+        let mut ids: Vec<String> =
+            before.updates.iter().filter(|u| u.source == tx.source && !u.is_held()).map(|u| u.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        (!ids.is_empty()).then_some(ids)
+    }
+
     /// [`Self::run`] for a caller that already holds the status lock.
     fn run_unlocked(&self, tx: &Transaction, sink: Sink) -> Result<()> {
         let Some(b) = self.backend(tx.source) else { bail!("{} support is disabled", tx.source.label()) };
         let before = Status::load();
+        let Some(ids) = self.update_targets(tx, &before) else {
+            sink(Event::Log("Nothing to update: every pending update was skipped".into()));
+            return Ok(());
+        };
         let reboot_pkgs: Vec<String> = before
             .updates
             .iter()
-            .filter(|u| u.needs_reboot && u.source == tx.source)
-            .filter(|u| tx.ids.is_empty() || tx.ids.contains(&u.id))
+            .filter(|u| u.needs_reboot && u.source == tx.source && !u.is_held())
+            .filter(|u| ids.is_empty() || ids.contains(&u.id))
             .map(|u| u.name.clone())
             .collect();
         let text = match tx.action {
@@ -777,9 +856,9 @@ impl Engine {
             Action::Update => before
                 .updates
                 .iter()
-                .filter(|u| u.source == tx.source && (tx.ids.is_empty() || tx.ids.contains(&u.id)))
+                .filter(|u| u.source == tx.source && !u.is_held() && (ids.is_empty() || ids.contains(&u.id)))
                 .count(),
-            _ => tx.ids.len(),
+            _ => ids.len(),
         };
         let progress = crate::progress::Progress::new(tx.action.clone(), expected);
         let tracked = |e: Event| {
@@ -792,9 +871,9 @@ impl Engine {
         };
         let sink: Sink = &tracked;
         let result = match tx.action {
-            Action::Install => b.install(&tx.ids, sink),
-            Action::Remove => b.remove(&tx.ids, sink),
-            Action::Update => b.update(&tx.ids, sink),
+            Action::Install => b.install(&ids, sink),
+            Action::Remove => b.remove(&ids, sink),
+            Action::Update => b.update(&ids, sink),
         };
         if result.is_ok() && tx.action == Action::Update && !reboot_pkgs.is_empty() {
             reboot::mark_reboot_needed(&format!("Updated: {}", reboot_pkgs.join(", ")));
@@ -806,7 +885,9 @@ impl Engine {
         let _publishing = self.publish.lock().unwrap_or_else(|p| p.into_inner());
         let mut st = Status::load();
         if result.is_ok() && tx.action == Action::Update {
-            st.updates.retain(|u| !(u.source == tx.source && (tx.ids.is_empty() || tx.ids.contains(&u.id))));
+            // Held-back updates were left out; they stay listed until a
+            // check (or their installed state) says otherwise.
+            st.updates.retain(|u| !(u.source == tx.source && !u.is_held() && (ids.is_empty() || ids.contains(&u.id))));
         }
         self.prune_status(&mut st);
         let cfg = self.config();
@@ -827,7 +908,7 @@ impl Engine {
         // One lock for the whole operation; the lanes run unlocked under it.
         let (_lock, _) = Self::lock_waiting(sink);
         let st = Status::load();
-        let wanted = |src: Source| self.backend(src).is_some() && !(st.checked_at > 0 && st.count(src) == 0);
+        let wanted = |src: Source| self.backend(src).is_some() && !(st.checked_at > 0 && st.actionable(src) == 0);
         let lanes: [&[Source]; 3] = [&[Source::Native, Source::Aur], &[Source::Flatpak], &[Source::AppImage]];
 
         let mut planned = Vec::new();

@@ -16,7 +16,21 @@ Kirigami.ScrollablePage {
     readonly property var order: ["native", "aur", "flatpak", "appimage"]
     property var groups: order.map(s => ({ source: s, items: st.updates.filter(u => u.source === s) }))
                               .filter(g => g.items.length > 0)
-    property var rebootNames: st.updates.filter(u => u.needs_reboot).map(u => u.name)
+    property var rebootNames: st.updates.filter(u => u.needs_reboot && !u.held_back).map(u => u.name)
+    // Updates that updating would apply (held-back ones are left out).
+    readonly property bool actionable: st.updates.some(u => !u.held_back)
+
+    function skip(u) {
+        const err = applicationWindow().backend.skipUpdate(u.source, u.key)
+        if (err) { applicationWindow().showPassiveNotification(err); return }
+        applicationWindow().showPassiveNotification("Skipped " + u.name)
+        applicationWindow().refreshStatus()
+    }
+    function restoreSkipped() {
+        const err = applicationWindow().backend.restoreSkipped()
+        if (err) applicationWindow().showPassiveNotification(err)
+        else check()
+    }
 
     readonly property bool haulInstallable: !!st.haulUpdate && st.haulUpdate.installable
     // Update Haul itself, then restart on this page running the new build.
@@ -51,10 +65,10 @@ Kirigami.ScrollablePage {
         Kirigami.Action {
             text: "Update All"
             icon.name: "system-software-update"
-            enabled: !page.busyChecking && (page.st.updates.length > 0 || page.haulInstallable)
+            enabled: !page.busyChecking && (page.actionable || page.haulInstallable)
             // Packages first, then Haul (the app restarts after it).
             onTriggered: {
-                if (page.st.updates.length === 0) { page.updateHaul(); return }
+                if (!page.actionable) { page.updateHaul(); return }
                 const haul = page.haulInstallable
                 applicationWindow().job.start("Updating Everything", "update-all", "", "", () => { if (haul) page.updateHaul() })
             }
@@ -181,7 +195,15 @@ Kirigami.ScrollablePage {
                                     spacing: 0
                                     QQC2.Label { text: modelData.name; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
                                     QQC2.Label { text: modelData.current_version + " → " + modelData.new_version; opacity: 0.7; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    QQC2.Label {
+                                        visible: !!modelData.held_back
+                                        text: "Held back: " + (modelData.held_back || "")
+                                        opacity: 0.7
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
                                 }
+                                Badge { visible: !!modelData.held_back; text: "held back"; tint: "#c64600" }
                                 Badge { visible: modelData.needs_reboot; text: "restart"; tint: "#e01b24" }
                                 QQC2.Label { visible: !!modelData.size; text: modelData.size || ""; opacity: 0.7 }
                                 QQC2.ToolButton {
@@ -191,11 +213,26 @@ Kirigami.ScrollablePage {
                                     QQC2.ToolTip.visible: hovered
                                     onClicked: applicationWindow().job.start("Updating " + modelData.name, "update", modelData.source, modelData.id, () => {})
                                 }
+                                QQC2.ToolButton {
+                                    icon.name: "list-remove"
+                                    QQC2.ToolTip.text: "Skip this version (remove it from the list until a newer one comes out)"
+                                    QQC2.ToolTip.visible: hovered
+                                    onClicked: page.skip(modelData)
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Skipped updates come back with the next check.
+        QQC2.Button {
+            visible: !page.busyChecking && page.st.skipped > 0
+            Layout.alignment: Qt.AlignHCenter
+            flat: true
+            text: "Show " + page.st.skipped + (page.st.skipped === 1 ? " Skipped Update" : " Skipped Updates") + " Again"
+            onClicked: page.restoreSkipped()
         }
     }
 }

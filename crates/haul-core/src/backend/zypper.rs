@@ -159,6 +159,7 @@ impl Backend for Zypper {
                     needs_reboot: reboot::is_reboot_package(&self.cfg, &name),
                     state_key: String::new(),
                     installed_state: None,
+                    held_back: None,
                     id: name.clone(),
                     name,
                 })

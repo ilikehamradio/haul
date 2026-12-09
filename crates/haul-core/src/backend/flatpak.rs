@@ -263,6 +263,7 @@ impl Backend for Flatpak {
                     needs_reboot: false,
                     state_key: format!("{inst}/{id}/{branch}"),
                     installed_state: None,
+                    held_back: None,
                 });
             }
         }

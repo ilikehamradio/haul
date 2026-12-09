@@ -21,6 +21,8 @@ Commands:
   remove <source> <id>…   Remove packages
   update <source> [id…]  Update one source (all of it when no ids)
   upgrade                 Update everything
+  skip <source> <id>      Remove an update from the list until a newer version comes out
+  skipped [--restore]     List skipped updates, or show them all again
   self-update             Update Haul from its source checkout
   appimage <file>         Integrate an AppImage (Gear Lever compatible)
   appimage-source <id> [url]  Set or clear an AppImage update source (shared with Gear Lever)
@@ -158,7 +160,8 @@ fn main() -> anyhow::Result<()> {
             for u in &r.updates {
                 let size = u.download_size.map(human_size).unwrap_or_default();
                 let rb = if u.needs_reboot { " [reboot]" } else { "" };
-                println!("{:<9} {:<30} {} -> {} {}{}", u.source.as_str(), u.name, u.current_version, u.new_version, size, rb);
+                let held = u.held_back.as_deref().map(|w| format!(" [held back: {w}]")).unwrap_or_default();
+                println!("{:<9} {:<30} {} -> {} {}{}{}", u.source.as_str(), u.name, u.current_version, u.new_version, size, rb, held);
             }
             for (s, e) in &r.errors {
                 eprintln!("error ({}): {e}", s.label());
@@ -199,6 +202,34 @@ fn main() -> anyhow::Result<()> {
             engine().run(&tx, cli_sink())?;
         }
         "upgrade" => engine().update_all(cli_sink())?,
+        "skip" => {
+            let src = source_arg(rest.first())?;
+            let id = rest.get(1).ok_or_else(|| anyhow::anyhow!("usage: haul skip <source> <id>"))?;
+            let st = haul_core::status::Status::load();
+            let keys: Vec<String> = st
+                .updates
+                .iter()
+                .filter(|u| u.source == src && (&u.id == id || u.state_key() == id))
+                .map(|u| u.state_key().to_string())
+                .collect();
+            anyhow::ensure!(!keys.is_empty(), "{id} is not in the updates list (run haul check first)");
+            let e = engine();
+            for k in keys {
+                e.skip_update(src, &k)?;
+                println!("Skipped {k}");
+            }
+        }
+        "skipped" => {
+            let e = engine();
+            if rest.iter().any(|a| a == "--restore") {
+                e.restore_skipped()?;
+                println!("Skipped updates will show again after the next check");
+            } else {
+                for s in e.skipped_updates() {
+                    println!("{:<9} {:<40} {}", s.source.as_str(), s.key, s.version);
+                }
+            }
+        }
         "self-update" => engine().update_haul(cli_sink())?,
         "appimage-source" => {
             let id = rest.first().ok_or_else(|| anyhow::anyhow!("usage: haul appimage-source <id> [url]"))?;
