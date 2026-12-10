@@ -54,6 +54,10 @@ done
 if [ -z "$DESTDIR" ] && command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" || true
 fi
+# "Open with Haul" for AppImages and packages (MimeType in the desktop entry).
+if [ -z "$DESTDIR" ] && command -v update-desktop-database >/dev/null; then
+    update-desktop-database -q "$PREFIX/share/applications" || true
+fi
 
 # Per-user files belong to the user who ran sudo.
 if [ "$purge" = yes ] && [ -z "$DESTDIR" ]; then

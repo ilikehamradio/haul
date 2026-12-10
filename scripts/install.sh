@@ -139,6 +139,21 @@ fi
 # ------------------------------------------------------------ install
 say "Installing to $DESTDIR$PREFIX"
 
+# The desktop entry offers "Open with Haul" for AppImages and for the
+# package type this system installs: .deb with apt, .rpm with dnf/zypper,
+# neither on Arch. Packagers set HAUL_OPEN_PACKAGES=deb|rpm|none.
+open_pkgs=${HAUL_OPEN_PACKAGES:-}
+if [ -z "$open_pkgs" ]; then
+    if command -v pacman >/dev/null; then open_pkgs=none
+    elif command -v apt-get >/dev/null; then open_pkgs=deb
+    elif command -v dnf >/dev/null || command -v zypper >/dev/null; then open_pkgs=rpm
+    else open_pkgs=none
+    fi
+fi
+desktop_entry="$T/org.haul.Haul.desktop"
+mkdir -p "$T"
+sh scripts/desktop-entry.sh "$open_pkgs" < data/applications/org.haul.Haul.desktop > "$desktop_entry" || exit 1
+
 # Every installed file as "mode<TAB>source<TAB>destination".
 manifest() {
     for b in haul haul-gtk haul-qt haul-tray; do
@@ -154,7 +169,7 @@ manifest() {
     printf '755\t%s\t%s\n' data/haul-sudo "$DESTDIR/usr/lib/haul/haul-sudo"
     printf '755\t%s\t%s\n' data/haul-self-install "$DESTDIR/usr/lib/haul/haul-self-install"
     printf '644\t%s\t%s\n' data/polkit/org.haul.policy "$DESTDIR/usr/share/polkit-1/actions/org.haul.policy"
-    printf '644\t%s\t%s\n' data/applications/org.haul.Haul.desktop "$DESTDIR$PREFIX/share/applications/org.haul.Haul.desktop"
+    printf '644\t%s\t%s\n' "$desktop_entry" "$DESTDIR$PREFIX/share/applications/org.haul.Haul.desktop"
     printf '644\t%s\t%s\n' data/haul-tray.desktop "$DESTDIR/etc/xdg/autostart/haul-tray.desktop"
     printf '644\t%s\t%s\n' data/icons/hicolor/scalable/apps/haul.svg "$DESTDIR$PREFIX/share/icons/hicolor/scalable/apps/haul.svg"
     for f in data/icons/hicolor/scalable/status/*.svg; do
@@ -300,6 +315,10 @@ EOT
 
 if [ "$manage" = yes ] && command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" || true
+fi
+# "Open with Haul" for AppImages and packages (MimeType in the desktop entry).
+if [ "$manage" = yes ] && command -v update-desktop-database >/dev/null; then
+    update-desktop-database -q "$PREFIX/share/applications" || true
 fi
 
 if [ "$manage" = yes ]; then

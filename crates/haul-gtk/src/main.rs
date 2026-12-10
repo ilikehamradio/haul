@@ -34,6 +34,18 @@ fn page_arg(args: &[String]) -> Option<String> {
     args.get(i + 1).cloned()
 }
 
+/// The file after `--open`, resolved against the launching process's
+/// working directory (this may be a remote instance).
+fn open_arg(cmd: &gio::ApplicationCommandLine, args: &[String]) -> Option<std::path::PathBuf> {
+    let i = args.iter().position(|a| a == "--open")?;
+    cmd.create_file_for_arg(args.get(i + 1)?).path()
+}
+
+fn open_file(ui: &Rc<Ui>, path: std::path::PathBuf) {
+    let title = haul_core::engine::OpenKind::title(&path);
+    ui.app.run_job(&title, Job::OpenFile(path), || {});
+}
+
 fn show_page(ui: &Rc<Ui>, page: Option<&str>) {
     match page {
         Some("settings") => settings::show(&ui.app),
@@ -360,6 +372,7 @@ fn main() -> glib::ExitCode {
     gapp.connect_command_line(|gapp, cmd| {
         let args: Vec<String> = cmd.arguments().iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let page = page_arg(&args);
+        let open = open_arg(cmd, &args);
         let ui = UI.with(|u| u.borrow().clone());
         let ui = match ui {
             Some(ui) => {
@@ -373,6 +386,10 @@ fn main() -> glib::ExitCode {
             }
         };
         show_page(&ui, page.as_deref());
+        if let Some(path) = open {
+            // Once the window is up, so the progress dialog has a parent.
+            glib::idle_add_local_once(move || open_file(&ui, path));
+        }
         glib::ExitCode::SUCCESS
     });
     gapp.run()

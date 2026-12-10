@@ -14,6 +14,8 @@
 //!   clean-cache <backend> [<keep>]
 //!   remove-orphans <backend>
 //!   pacman-exec <pacman args>...      (used by paru through haul-sudo)
+//!   install-file <backend> <path>     (a local .deb for apt, .rpm for
+//!                                      dnf/zypper, opened from the file manager)
 //!   session                           (serve the verbs above for one
 //!                                      operation, see session.rs)
 //!   session-client <verb> [...]       (unprivileged: send a request to
@@ -105,6 +107,51 @@ fn pacman_exec(args: &[String]) -> ExitCode {
     exec(c)
 }
 
+/// Install a local package file chosen by the user.
+fn install_file(args: &[String]) -> ExitCode {
+    let [backend, path] = args else { return die("install-file needs a backend and a file") };
+    let want = match backend.as_str() {
+        "apt" => ".deb",
+        "dnf" | "zypper" => ".rpm",
+        b => return die(&format!("install-file: unsupported backend {b}")),
+    };
+    // An absolute path to a regular file of the right type, resolved now so
+    // the tool sees exactly the file that was checked.
+    if !path.starts_with('/') || path.contains('\n') {
+        return die("install-file needs an absolute path");
+    }
+    let Ok(real) = std::fs::canonicalize(path) else { return die(&format!("cannot open {path:?}")) };
+    let Some(real) = real.to_str().map(String::from) else { return die("file name is not valid UTF-8") };
+    if !real.to_ascii_lowercase().ends_with(want) {
+        return die(&format!("{backend} installs {want} files only"));
+    }
+    if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
+        return die(&format!("{real:?} is not a regular file"));
+    }
+    let c = match backend.as_str() {
+        "apt" => cmd("apt-get").map(|mut c| {
+            c.env("DEBIAN_FRONTEND", "noninteractive")
+                .args(["-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"])
+                .args(["-o", "APT::Status-Fd=1", "install", "-y"])
+                .arg(&real);
+            c
+        }),
+        "dnf" => cmd("dnf").map(|mut c| {
+            c.args(["install", "-y"]).arg(&real);
+            c
+        }),
+        _ => cmd("zypper").map(|mut c| {
+            // Downloaded packages are usually unsigned; the user chose this file.
+            c.args(["--non-interactive", "--no-color", "install", "--allow-unsigned-rpm"]).arg(&real);
+            c
+        }),
+    };
+    match c {
+        Ok(c) => exec(c),
+        Err(e) => die(&e),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("session-client") {
@@ -116,6 +163,9 @@ fn main() -> ExitCode {
     let verb = args.first().map(String::as_str).unwrap_or("");
     if verb == "session" {
         return session::serve();
+    }
+    if verb == "install-file" {
+        return install_file(&args[1..]);
     }
     if verb == "pacman-exec" {
         return pacman_exec(&args[1..]);

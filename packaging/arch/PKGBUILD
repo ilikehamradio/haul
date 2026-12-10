@@ -39,7 +39,9 @@ package() {
     install -Dm755 "$T/haul-helper" "$pkgdir/usr/lib/haul/haul-helper"
     install -Dm755 data/haul-sudo "$pkgdir/usr/lib/haul/haul-sudo"
     install -Dm644 data/polkit/org.haul.policy "$pkgdir/usr/share/polkit-1/actions/org.haul.policy"
-    install -Dm644 data/applications/org.haul.Haul.desktop "$pkgdir/usr/share/applications/org.haul.Haul.desktop"
+    # Open with Haul: AppImages only (pacman cannot install .deb/.rpm).
+    sh scripts/desktop-entry.sh none < data/applications/org.haul.Haul.desktop |
+        install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/org.haul.Haul.desktop"
     install -Dm644 data/haul-tray.desktop "$pkgdir/etc/xdg/autostart/haul-tray.desktop"
     install -Dm644 data/icons/hicolor/scalable/apps/haul.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/haul.svg"
     for f in data/icons/hicolor/scalable/status/*.svg; do

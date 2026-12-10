@@ -18,9 +18,9 @@ use crate::oplock::OpLock;
 use crate::reboot;
 use crate::status::Status;
 use crate::util::now_secs;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// Browse categories, Mint style: (id, label, icon, freedesktop categories).
@@ -1070,6 +1070,42 @@ impl Engine {
         a.details(&e.id)
     }
 
+    /// Open a file from the file manager: integrate an AppImage, or install
+    /// a .deb or .rpm package with the system package manager.
+    pub fn open_file(&self, file: &Path, sink: Sink) -> Result<()> {
+        let file = file.canonicalize().with_context(|| format!("cannot open {}", file.display()))?;
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let Some(kind) = OpenKind::of(&file) else {
+            bail!("{name} is not an AppImage, .deb or .rpm package")
+        };
+        let tool = self.distro.native_tool();
+        let fits = match kind {
+            OpenKind::AppImage => return self.install_appimage(&file, sink).map(|_| ()),
+            OpenKind::Deb => self.distro.family == Family::Debian,
+            OpenKind::Rpm => matches!(self.distro.family, Family::Fedora | Family::Suse),
+        };
+        if !fits {
+            bail!(
+                "{name} is {} package, which {} cannot install. Look for a version made for {}.",
+                kind.label(),
+                self.distro.pretty_name,
+                self.distro.pretty_name
+            );
+        }
+        let path = file.to_str().context("the file name is not valid UTF-8")?;
+        let (_lock, _) = Self::lock_waiting(sink);
+        let _root = exec::privileged_scope();
+        sink(Event::Status { text: format!("Installing {name}…"), fraction: None });
+        let result = exec::privileged(&["install-file", tool, path], sink);
+        // Publish what changed (also after a failure part-way).
+        let _publishing = self.publish.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = Status::load();
+        if self.prune_status(&mut st) {
+            st.save();
+        }
+        result
+    }
+
     pub fn set_appimage_update_source(&self, id: &str, value: Option<String>) -> Result<()> {
         let b = self.backends.read().unwrap().appimage.clone();
         let Some(a) = b else { bail!("AppImage support is disabled") };
@@ -1151,4 +1187,42 @@ fn rank_results(mut v: Vec<Package>, query: &str) -> Vec<Package> {
     };
     v.sort_by_cached_key(|p| std::cmp::Reverse(score(p)));
     v
+}
+
+/// Files Haul can open from the file manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenKind {
+    AppImage,
+    Deb,
+    Rpm,
+}
+
+impl OpenKind {
+    /// By extension; anything else that is an AppImage counts too.
+    pub fn of(path: &Path) -> Option<OpenKind> {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        match ext.as_str() {
+            "deb" => Some(OpenKind::Deb),
+            "rpm" => Some(OpenKind::Rpm),
+            "appimage" => Some(OpenKind::AppImage),
+            _ => crate::backend::appimage::is_appimage(path).then_some(OpenKind::AppImage),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            OpenKind::AppImage => "an AppImage",
+            OpenKind::Deb => "a Debian (.deb)",
+            OpenKind::Rpm => "an RPM (.rpm)",
+        }
+    }
+
+    /// Title for the progress dialog.
+    pub fn title(path: &Path) -> String {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match OpenKind::of(path) {
+            Some(OpenKind::AppImage) => format!("Integrating {name}"),
+            _ => format!("Installing {name}"),
+        }
+    }
 }

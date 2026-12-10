@@ -51,7 +51,7 @@ pub mod qobject {
         #[cxx_name = "loadOrphans"]
         fn load_orphans(self: Pin<&mut Backend>);
         /// kind: install | remove | update | update-all | update-haul |
-        /// clean-cache | remove-orphans | appimage
+        /// clean-cache | remove-orphans | appimage | open (id = file path)
         #[qinvokable]
         fn run(self: Pin<&mut Backend>, kind: &QString, source: &QString, id: &QString);
 
@@ -82,6 +82,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "isAppImage"]
         fn is_appimage(self: &Backend, path: &QString) -> bool;
+        /// Progress dialog title for a file opened from the file manager.
+        #[qinvokable]
+        #[cxx_name = "openTitle"]
+        fn open_title(self: &Backend, path: &QString) -> QString;
         #[qinvokable]
         #[cxx_name = "flatpakRemotes"]
         fn flatpak_remotes(self: &Backend) -> QString;
@@ -352,6 +356,7 @@ impl qobject::Backend {
                 "clean-cache" => e.clean_cache(&sink),
                 "remove-orphans" => e.remove_orphans(&sink),
                 "appimage" => e.install_appimage(&PathBuf::from(&id), &sink).map(|_| ()),
+                "open" => e.open_file(std::path::Path::new(&id), &sink),
                 // Snapshot mode only (renders the progress dialog).
                 "demo" if std::env::var_os("HAUL_SNAPSHOT").is_some() => haul_core::util::demo_job(&sink),
                 other => Err(anyhow::anyhow!("unknown operation {other}")),
@@ -434,6 +439,10 @@ impl qobject::Backend {
         let p = path.to_string();
         let p = p.strip_prefix("file://").unwrap_or(&p);
         haul_core::backend::appimage::is_appimage(std::path::Path::new(p))
+    }
+
+    fn open_title(&self, path: &QString) -> QString {
+        QString::from(&haul_core::engine::OpenKind::title(std::path::Path::new(&path.to_string())))
     }
 
     fn default_reboot_packages(&self) -> QString {

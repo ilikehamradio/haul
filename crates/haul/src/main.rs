@@ -9,6 +9,7 @@ use std::process::Command;
 
 const USAGE: &str = "\
 Usage: haul [--page explore|installed|updates|settings] [--gtk|--qt]
+       haul [--open] <file>    Open an AppImage, .deb or .rpm in the app
        haul <command> [args]
 
 Commands:
@@ -25,6 +26,7 @@ Commands:
   skipped [--restore]     List skipped updates, or show them all again
   self-update             Update Haul from its source checkout
   appimage <file>         Integrate an AppImage (Gear Lever compatible)
+  open <file>             Integrate an AppImage or install a .deb/.rpm package
   appimage-source <id> [url]  Set or clear an AppImage update source (shared with Gear Lever)
   category <id>           List a browse category with timings (e.g. development)
   toolkit                 Print which GUI toolkit would be used
@@ -56,10 +58,20 @@ fn frontend_path(name: &str) -> Option<PathBuf> {
 fn launch_gui(args: &[String]) -> anyhow::Result<()> {
     let mut toolkit = Config::load().general.toolkit;
     let mut pass: Vec<String> = Vec::new();
-    for a in args {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
         match a.as_str() {
             "--gtk" => toolkit = Toolkit::Gtk,
             "--qt" => toolkit = Toolkit::Qt,
+            // A running window has another working directory: pass the file
+            // as an absolute path. Without a file (launched from the menu,
+            // where "%f" expands to nothing) the option is dropped.
+            "--open" => {
+                if let Some(f) = it.next() {
+                    pass.push("--open".into());
+                    pass.push(absolute(f));
+                }
+            }
             _ => pass.push(a.clone()),
         }
     }
@@ -77,6 +89,30 @@ fn launch_gui(args: &[String]) -> anyhow::Result<()> {
         }
     }
     anyhow::bail!("no Haul front-end (haul-gtk or haul-qt) is installed")
+}
+
+/// `path` as an absolute path (a `file://` URI is accepted too).
+fn absolute(path: &str) -> String {
+    let p = path.strip_prefix("file://").map(percent_decode).unwrap_or_else(|| path.to_string());
+    std::path::absolute(&p).map(|a| a.display().to_string()).unwrap_or(p)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn cli_sink() -> &'static (dyn Fn(Event) + Send + Sync) {
@@ -110,6 +146,12 @@ fn main() -> anyhow::Result<()> {
     let cmd = args.first().map(String::as_str).unwrap_or("");
     if cmd.is_empty() || cmd.starts_with("--") && cmd != "--help" {
         return launch_gui(&args);
+    }
+    // `haul ./Some.AppImage`: open it in the app.
+    if args.len() == 1
+        && (cmd.starts_with("file://") || haul_core::engine::OpenKind::of(std::path::Path::new(cmd)).is_some())
+    {
+        return launch_gui(&["--open".into(), cmd.into()]);
     }
     let rest = &args[1..];
     let engine = || Engine::new(Config::load());
@@ -235,6 +277,11 @@ fn main() -> anyhow::Result<()> {
             let id = rest.first().ok_or_else(|| anyhow::anyhow!("usage: haul appimage-source <id> [url]"))?;
             engine().set_appimage_update_source(id, rest.get(1).cloned())?;
             println!("{}", if rest.len() > 1 { "Update source saved" } else { "Update source cleared (embedded information is used)" });
+        }
+        "open" => {
+            let f = rest.first().ok_or_else(|| anyhow::anyhow!("file required"))?;
+            engine().open_file(std::path::Path::new(&absolute(f)), cli_sink())?;
+            println!("Done");
         }
         "appimage" => {
             let p = engine().install_appimage(&PathBuf::from(rest.first().ok_or_else(|| anyhow::anyhow!("file required"))?), cli_sink())?;

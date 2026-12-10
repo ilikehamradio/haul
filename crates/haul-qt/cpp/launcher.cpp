@@ -14,7 +14,7 @@
 #include <QUrl>
 #include <QVariantMap>
 
-extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char *dev_icons)
+extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char *open, const char *dev_icons)
 {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("haul"));
@@ -28,8 +28,9 @@ extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char 
     }
     QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("haul")));
 
-    // One window per user: a second launch (e.g. a tray click) hands its
-    // requested page to the running instance and exits. Not in snapshot mode.
+    // One window per user: a second launch (e.g. a tray click, or a file
+    // opened from the file manager) hands its requested page and file to the
+    // running instance as "page\nfile" and exits. Not in snapshot mode.
     const bool snapshotMode = !qEnvironmentVariableIsEmpty("HAUL_SNAPSHOT");
     const QString socketPath = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)
         + QStringLiteral("/haul-qt.sock");
@@ -37,7 +38,7 @@ extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char 
         QLocalSocket probe;
         probe.connectToServer(socketPath);
         if (probe.waitForConnected(500)) {
-            probe.write(QByteArray(page ? page : "") + "\n");
+            probe.write(QByteArray(page ? page : "") + "\n" + QByteArray(open ? open : "") + "\n");
             probe.waitForBytesWritten(500);
             probe.disconnectFromServer();
             return 0;
@@ -55,6 +56,7 @@ extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char 
     QQmlApplicationEngine engine;
     engine.setInitialProperties({
         {QStringLiteral("startPage"), QString::fromUtf8(page ? page : "")},
+        {QStringLiteral("startOpen"), QString::fromUtf8(open ? open : "")},
         {QStringLiteral("startDetails"), qEnvironmentVariable("HAUL_SNAPSHOT_DETAILS")},
         {QStringLiteral("startJob"), qEnvironmentVariable("HAUL_SNAPSHOT_JOB")},
         {QStringLiteral("startCategory"), qEnvironmentVariable("HAUL_SNAPSHOT_CATEGORY")},
@@ -69,10 +71,15 @@ extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char 
         QObject *root = engine.rootObjects().first();
         QObject::connect(&server, &QLocalServer::newConnection, &app, [&server, root]() {
             QLocalSocket *client = server.nextPendingConnection();
-            QObject::connect(client, &QLocalSocket::readyRead, client, [client, root]() {
-                const QString requested = QString::fromUtf8(client->readAll()).trimmed();
-                QMetaObject::invokeMethod(root, "activateFromLauncher", Q_ARG(QVariant, requested));
-                client->disconnectFromServer();
+            // Read the whole request: it may arrive in more than one chunk.
+            auto *buf = new QByteArray;
+            QObject::connect(client, &QLocalSocket::readyRead, client, [client, buf]() { buf->append(client->readAll()); });
+            QObject::connect(client, &QLocalSocket::disconnected, client, [client, buf, root]() {
+                buf->append(client->readAll());
+                const QStringList parts = QString::fromUtf8(*buf).split(QLatin1Char('\n'));
+                delete buf;
+                QMetaObject::invokeMethod(root, "activateFromLauncher", Q_ARG(QVariant, parts.value(0).trimmed()),
+                                          Q_ARG(QVariant, parts.value(1)));
             });
             QObject::connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
         });

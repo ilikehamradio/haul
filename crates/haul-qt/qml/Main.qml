@@ -9,6 +9,7 @@ Kirigami.ApplicationWindow {
     id: root
 
     property string startPage: ""
+    property string startOpen: ""
     property string startDetails: ""
     property string startJob: ""
     property string startCategory: ""
@@ -44,12 +45,17 @@ Kirigami.ApplicationWindow {
     }
     // Called by the launcher when Haul is started again while running (e.g.
     // from the tray): raise the window; switch section only when one was asked for.
-    function activateFromLauncher(page) {
+    function activateFromLauncher(page, file) {
         if (root.visibility === Window.Minimized) root.showNormal()
         root.show()
         root.raise()
         root.requestActivate()
         if (["explore", "installed", "updates", "settings"].includes(page)) showSection(page)
+        if (file) openFile(file)
+    }
+    // A file opened from the file manager: AppImage, .deb or .rpm.
+    function openFile(path) {
+        job.start(backend.openTitle(path), "open", "", path, () => root.refreshStatus())
     }
     function closeLayers() {
         if (pageStack.layers.depth > 1) pageStack.layers.pop(pageStack.layers.get(0))
@@ -326,6 +332,7 @@ Kirigami.ApplicationWindow {
         if (startSearch !== "") search(startSearch)
         if (startCategory !== "") openCategory(startCategory, startCategory.charAt(0).toUpperCase() + startCategory.slice(1))
         if (startJob !== "") job.start(startJob, "demo", "", "", () => {})
+        if (startOpen !== "") openFile(startOpen)
         // After a category, open details a moment later, like a real click.
         if (startDetails.indexOf(":") > 0) {
             if (startCategory !== "") detailsLater.start()

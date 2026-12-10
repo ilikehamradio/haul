@@ -18,7 +18,8 @@ haul)
         install -Dm755 "$T/haul-helper" "$DESTDIR/usr/lib/haul/haul-helper"
         install -Dm755 data/haul-sudo "$DESTDIR/usr/lib/haul/haul-sudo"
         install -Dm644 data/polkit/org.haul.policy "$DESTDIR/usr/share/polkit-1/actions/org.haul.policy"
-        install -Dm644 data/applications/org.haul.Haul.desktop "$DESTDIR/usr/share/applications/org.haul.Haul.desktop"
+        sh scripts/desktop-entry.sh deb < data/applications/org.haul.Haul.desktop |
+            install -Dm644 /dev/stdin "$DESTDIR/usr/share/applications/org.haul.Haul.desktop"
         install -Dm644 data/haul-tray.desktop "$DESTDIR/etc/xdg/autostart/haul-tray.desktop"
         install -Dm644 data/icons/hicolor/scalable/apps/haul.svg "$DESTDIR/usr/share/icons/hicolor/scalable/apps/haul.svg"
         for f in data/icons/hicolor/scalable/status/*.svg; do

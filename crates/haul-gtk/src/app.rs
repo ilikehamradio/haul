@@ -18,6 +18,8 @@ pub enum Job {
     CleanCache,
     RemoveOrphans,
     AppImage(PathBuf),
+    /// A file opened from the file manager: AppImage, .deb or .rpm.
+    OpenFile(PathBuf),
     /// Snapshot mode only: fake progress for rendering the dialog.
     Demo,
 }
@@ -200,6 +202,7 @@ impl App {
                 Job::CleanCache => engine.clean_cache(&sink),
                 Job::RemoveOrphans => engine.remove_orphans(&sink),
                 Job::AppImage(p) => engine.install_appimage(&p, &sink).map(|_| ()),
+                Job::OpenFile(p) => engine.open_file(&p, &sink),
                 Job::Demo => haul_core::util::demo_job(&sink),
             };
             *result2.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));

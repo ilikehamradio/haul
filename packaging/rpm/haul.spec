@@ -24,7 +24,7 @@ for updates and recommends restarts, and a command line tool.
 
 %install
 cd %{srcroot}
-DESTDIR=%{buildroot} PREFIX=/usr sh scripts/install.sh
+DESTDIR=%{buildroot} PREFIX=/usr HAUL_OPEN_PACKAGES=rpm sh scripts/install.sh
 install -Dm644 LICENSE %{buildroot}/usr/share/licenses/haul/LICENSE
 
 %files
