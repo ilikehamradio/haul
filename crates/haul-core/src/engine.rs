@@ -2,7 +2,7 @@
 //! together and exposes the operations front-ends need. Every method blocks.
 
 use crate::appstream::{Catalog, Component, SharedCatalog};
-use crate::backend::appimage::AppImage;
+use crate::backend::appimage::{AppImage, Duplicate, FileCheck};
 use crate::backend::apt::Apt;
 use crate::backend::aur::Aur;
 use crate::backend::dnf::Dnf;
@@ -1063,16 +1063,29 @@ impl Engine {
         Ok(())
     }
 
-    pub fn install_appimage(&self, file: &PathBuf, sink: Sink) -> Result<Package> {
+    /// Integrate an AppImage. `duplicate` decides what happens when an app
+    /// with the same name is already integrated (see [`Self::check_appimage`]).
+    pub fn install_appimage(&self, file: &Path, duplicate: Option<Duplicate>, sink: Sink) -> Result<Package> {
         let b = self.backends.read().unwrap().appimage.clone();
         let Some(a) = b else { bail!("AppImage support is disabled") };
-        let e = a.integrate(file, sink)?;
+        let e = a.integrate(file, duplicate, sink)?;
         a.details(&e.id)
+    }
+
+    /// Before integrating: the AppImage's name, and whether it (or an app of
+    /// the same name) is already integrated. None for other files.
+    pub fn check_appimage(&self, file: &Path) -> Result<Option<FileCheck>> {
+        if OpenKind::of(file) != Some(OpenKind::AppImage) {
+            return Ok(None);
+        }
+        let b = self.backends.read().unwrap().appimage.clone();
+        let Some(a) = b else { bail!("AppImage support is disabled") };
+        a.check(file).map(Some)
     }
 
     /// Open a file from the file manager: integrate an AppImage, or install
     /// a .deb or .rpm package with the system package manager.
-    pub fn open_file(&self, file: &Path, sink: Sink) -> Result<()> {
+    pub fn open_file(&self, file: &Path, duplicate: Option<Duplicate>, sink: Sink) -> Result<()> {
         let file = file.canonicalize().with_context(|| format!("cannot open {}", file.display()))?;
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let Some(kind) = OpenKind::of(&file) else {
@@ -1080,7 +1093,7 @@ impl Engine {
         };
         let tool = self.distro.native_tool();
         let fits = match kind {
-            OpenKind::AppImage => return self.install_appimage(&file, sink).map(|_| ()),
+            OpenKind::AppImage => return self.install_appimage(&file, duplicate, sink).map(|_| ()),
             OpenKind::Deb => self.distro.family == Family::Debian,
             OpenKind::Rpm => matches!(self.distro.family, Family::Fedora | Family::Suse),
         };

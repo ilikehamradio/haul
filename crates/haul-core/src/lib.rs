@@ -6,6 +6,7 @@ pub mod appstream;
 pub mod autostart;
 pub mod backend;
 pub mod config;
+pub mod desktop_entry;
 pub mod distro;
 pub mod engine;
 pub mod gearlever;

@@ -13,6 +13,7 @@
 //!   `[app.<md5>.update_manager]` sections.
 
 use md5::{Digest, Md5};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 fn home() -> PathBuf {
@@ -44,9 +45,28 @@ fn expand(p: &str) -> PathBuf {
     }
 }
 
-/// Gear Lever's configured AppImage folder, when it has been changed from
-/// the default (Flatpak keyfile, or GSettings for a native install).
-pub fn configured_folder() -> Option<PathBuf> {
+/// A Gear Lever setting as set by the user (Flatpak keyfile, or GSettings
+/// for a native install); None when unset. Cached briefly: callers ask
+/// often and GSettings means running a program.
+fn setting(key: &str) -> Option<String> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    type Cache = Mutex<Option<(Instant, HashMap<String, Option<String>>)>>;
+    static CACHE: Cache = Mutex::new(None);
+    let mut c = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if c.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(10)) {
+        *c = Some((Instant::now(), HashMap::new()));
+    }
+    let map = &mut c.as_mut().unwrap().1;
+    if let Some(v) = map.get(key) {
+        return v.clone();
+    }
+    let v = read_setting(key);
+    map.insert(key.to_string(), v.clone());
+    v
+}
+
+fn read_setting(key: &str) -> Option<String> {
     let keyfile = flatpak_dir().join("config/glib-2.0/settings/keyfile");
     if let Ok(text) = std::fs::read_to_string(keyfile) {
         let mut in_section = false;
@@ -55,19 +75,37 @@ pub fn configured_folder() -> Option<PathBuf> {
             if l.starts_with('[') {
                 in_section = l == "[it/mijorus/gearlever]";
             } else if in_section
-                && let Some(v) = l.strip_prefix("appimages-default-folder=") {
-                    return Some(expand(v.trim().trim_matches('\'').trim_matches('"')));
-                }
+                && let Some((k, v)) = l.split_once('=')
+                && k.trim() == key
+            {
+                return Some(v.trim().trim_matches('\'').trim_matches('"').to_string());
+            }
         }
     }
     if crate::exec::has("gsettings")
-        && let Ok(out) = crate::exec::capture("gsettings", &["get", "it.mijorus.gearlever", "appimages-default-folder"], &[0]) {
-            let v = out.trim().trim_matches('\'');
-            if !v.is_empty() {
-                return Some(expand(v));
-            }
+        && let Ok(out) = crate::exec::capture("gsettings", &["get", "it.mijorus.gearlever", key], &[0])
+    {
+        let v = out.trim().trim_matches('\'');
+        if !v.is_empty() {
+            return Some(v.to_string());
         }
+    }
     None
+}
+
+/// A boolean Gear Lever setting, or its default.
+pub fn setting_bool(key: &str, default: bool) -> bool {
+    match setting(key).as_deref() {
+        Some("true") => true,
+        Some("false") => false,
+        _ => default,
+    }
+}
+
+/// Gear Lever's configured AppImage folder, when it has been changed from
+/// the default (Flatpak keyfile, or GSettings for a native install).
+pub fn configured_folder() -> Option<PathBuf> {
+    setting("appimages-default-folder").filter(|v| !v.is_empty()).map(|v| expand(&v))
 }
 
 /// Gear Lever's default folder (whether or not Gear Lever is installed).

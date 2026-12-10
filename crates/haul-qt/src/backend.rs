@@ -9,7 +9,6 @@ use haul_core::model::{Action, Event, Icon, Package, Source, SourceState, Transa
 use haul_core::status::Status;
 use haul_core::Engine;
 use serde_json::{Value, json};
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
@@ -50,8 +49,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadOrphans"]
         fn load_orphans(self: Pin<&mut Backend>);
+        /// Before opening a file: is it an AppImage that (or one with the
+        /// same name) is already integrated? Answers with `fileChecked`.
+        #[qinvokable]
+        #[cxx_name = "checkFile"]
+        fn check_file(self: Pin<&mut Backend>, path: &QString);
         /// kind: install | remove | update | update-all | update-haul |
-        /// clean-cache | remove-orphans | appimage | open (id = file path)
+        /// clean-cache | remove-orphans | open (id = file path; source =
+        /// "keep" or "replace" for an AppImage whose name is taken)
         #[qinvokable]
         fn run(self: Pin<&mut Backend>, kind: &QString, source: &QString, id: &QString);
 
@@ -135,6 +140,11 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "pkgbuildLoaded"]
         fn pkgbuild_loaded(self: Pin<&mut Backend>, base: QString, text: QString, ok: bool);
+        /// `integrated`: name of the identical integrated AppImage;
+        /// `sameName`: name of a different one with the same name.
+        #[qsignal]
+        #[cxx_name = "fileChecked"]
+        fn file_checked(self: Pin<&mut Backend>, path: QString, integrated: QString, same_name: QString);
         #[qsignal]
         #[cxx_name = "orphansLoaded"]
         fn orphans_loaded(self: Pin<&mut Backend>, json: QString);
@@ -310,6 +320,20 @@ impl qobject::Backend {
         });
     }
 
+    fn check_file(self: Pin<&mut Self>, path: &QString) {
+        let path = path.to_string();
+        spawn_emit!(
+            self,
+            {
+                let c = engine().check_appimage(std::path::Path::new(&path)).ok().flatten();
+                let integrated = c.as_ref().and_then(|c| c.integrated.as_ref().map(|_| c.name.clone())).unwrap_or_default();
+                let same = c.as_ref().and_then(|c| c.same_name.as_ref().map(|_| c.name.clone())).unwrap_or_default();
+                (path, integrated, same)
+            },
+            |obj, r| obj.as_mut().file_checked(QString::from(&r.0), QString::from(&r.1), QString::from(&r.2))
+        );
+    }
+
     fn load_orphans(self: Pin<&mut Self>) {
         spawn_emit!(self, json!(engine().orphans()).to_string(), |obj, r| obj.as_mut().orphans_loaded(QString::from(&r)));
     }
@@ -355,8 +379,15 @@ impl qobject::Backend {
                 "update-haul" => e.update_haul(&sink),
                 "clean-cache" => e.clean_cache(&sink),
                 "remove-orphans" => e.remove_orphans(&sink),
-                "appimage" => e.install_appimage(&PathBuf::from(&id), &sink).map(|_| ()),
-                "open" => e.open_file(std::path::Path::new(&id), &sink),
+                "open" => {
+                    use haul_core::backend::appimage::Duplicate;
+                    let dup = match source.as_str() {
+                        "keep" => Some(Duplicate::Keep),
+                        "replace" => Some(Duplicate::Replace),
+                        _ => None,
+                    };
+                    e.open_file(std::path::Path::new(&id), dup, &sink)
+                }
                 // Snapshot mode only (renders the progress dialog).
                 "demo" if std::env::var_os("HAUL_SNAPSHOT").is_some() => haul_core::util::demo_job(&sink),
                 other => Err(anyhow::anyhow!("unknown operation {other}")),

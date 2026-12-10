@@ -42,8 +42,7 @@ fn open_arg(cmd: &gio::ApplicationCommandLine, args: &[String]) -> Option<std::p
 }
 
 fn open_file(ui: &Rc<Ui>, path: std::path::PathBuf) {
-    let title = haul_core::engine::OpenKind::title(&path);
-    ui.app.run_job(&title, Job::OpenFile(path), || {});
+    ui.app.open_file(path);
 }
 
 fn show_page(ui: &Rc<Ui>, page: Option<&str>) {

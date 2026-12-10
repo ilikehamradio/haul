@@ -2,6 +2,7 @@
 
 use haul_core::config::Toolkit;
 use haul_core::model::{Action, Event, Source, SourceState, Transaction, human_size};
+use haul_core::backend::appimage::Duplicate;
 use haul_core::{Config, Engine};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -25,8 +26,12 @@ Commands:
   skip <source> <id>      Remove an update from the list until a newer version comes out
   skipped [--restore]     List skipped updates, or show them all again
   self-update             Update Haul from its source checkout
-  appimage <file>         Integrate an AppImage (Gear Lever compatible)
-  open <file>             Integrate an AppImage or install a .deb/.rpm package
+  appimage <file> [--keep|--replace]
+                          Integrate an AppImage (Gear Lever compatible). If an
+                          app of the same name is integrated: keep both, or
+                          replace it (asked when neither is given)
+  open <file> [--keep|--replace]
+                          Integrate an AppImage or install a .deb/.rpm package
   appimage-source <id> [url]  Set or clear an AppImage update source (shared with Gear Lever)
   category <id>           List a browse category with timings (e.g. development)
   toolkit                 Print which GUI toolkit would be used
@@ -89,6 +94,34 @@ fn launch_gui(args: &[String]) -> anyhow::Result<()> {
         }
     }
     anyhow::bail!("no Haul front-end (haul-gtk or haul-qt) is installed")
+}
+
+/// Keep both or replace, when an app with the same name as the AppImage
+/// `path` is integrated (Gear Lever asks the same).
+fn duplicate_choice(e: &Engine, path: &std::path::Path, args: &[String]) -> anyhow::Result<Option<Duplicate>> {
+    if args.iter().any(|a| a == "--keep") {
+        return Ok(Some(Duplicate::Keep));
+    }
+    if args.iter().any(|a| a == "--replace") {
+        return Ok(Some(Duplicate::Replace));
+    }
+    let Some(check) = e.check_appimage(path)? else { return Ok(None) };
+    if let Some(i) = check.integrated {
+        anyhow::bail!("{} is already integrated ({})", i.name, i.path.display());
+    }
+    let Some(other) = check.same_name else { return Ok(None) };
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!("{} is already integrated; pass --keep to keep both or --replace to replace it", other.name);
+    }
+    eprint!("{} is already integrated. Keep both (k), replace it (r) or cancel (c)? ", other.name);
+    let mut ans = String::new();
+    std::io::stdin().read_line(&mut ans)?;
+    match ans.trim().to_lowercase().as_str() {
+        "k" | "keep" => Ok(Some(Duplicate::Keep)),
+        "r" | "replace" => Ok(Some(Duplicate::Replace)),
+        _ => anyhow::bail!("cancelled"),
+    }
 }
 
 /// `path` as an absolute path (a `file://` URI is accepted too).
@@ -278,14 +311,18 @@ fn main() -> anyhow::Result<()> {
             engine().set_appimage_update_source(id, rest.get(1).cloned())?;
             println!("{}", if rest.len() > 1 { "Update source saved" } else { "Update source cleared (embedded information is used)" });
         }
-        "open" => {
-            let f = rest.first().ok_or_else(|| anyhow::anyhow!("file required"))?;
-            engine().open_file(std::path::Path::new(&absolute(f)), cli_sink())?;
-            println!("Done");
-        }
-        "appimage" => {
-            let p = engine().install_appimage(&PathBuf::from(rest.first().ok_or_else(|| anyhow::anyhow!("file required"))?), cli_sink())?;
-            println!("{}", format!("Integrated {} {}", p.name, p.version).trim_end());
+        "open" | "appimage" => {
+            let f = rest.iter().find(|a| !a.starts_with("--")).ok_or_else(|| anyhow::anyhow!("file required"))?;
+            let path = PathBuf::from(absolute(f));
+            let e = engine();
+            let duplicate = duplicate_choice(&e, &path, rest)?;
+            if cmd == "appimage" {
+                let p = e.install_appimage(&path, duplicate, cli_sink())?;
+                println!("{}", format!("Integrated {} {}", p.name, p.version).trim_end());
+            } else {
+                e.open_file(&path, duplicate, cli_sink())?;
+                println!("Done");
+            }
         }
         other => {
             eprint!("unknown command {other}\n\n{USAGE}");

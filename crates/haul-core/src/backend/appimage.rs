@@ -7,6 +7,7 @@
 
 use super::{Backend, score, terms};
 use crate::config::{Config, cache_dir};
+use crate::desktop_entry::{DesktopFile, XdgEntry, exec_parts, shlex_join, shlex_quote};
 use crate::exec;
 use crate::gearlever::{self, Ini, app_key};
 use crate::http;
@@ -48,201 +49,238 @@ pub struct AppImage {
     lock: Mutex<()>,
 }
 
+/// What to do when an app with the same name is already integrated
+/// (Gear Lever's "Keep both" / "Replace").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Duplicate {
+    Keep,
+    Replace,
+}
+
+/// See [`AppImage::check`].
+#[derive(Debug, Clone)]
+pub struct FileCheck {
+    /// The app's name from its desktop file ("" when unreadable).
+    pub name: String,
+    /// This very file (or an identical copy) is already integrated.
+    pub integrated: Option<Entry>,
+    /// Another integrated AppImage has the same name.
+    pub same_name: Option<Entry>,
+}
+
+enum Mode {
+    /// A new integration.
+    New,
+    /// Alongside an app of the same name: "Name (version)".
+    Keep,
+    /// Replacing an app of the same name (its file goes to the trash).
+    Replace(Entry),
+    /// A downloaded update of this app.
+    Update(Entry),
+}
+
+fn md5_hex(path: &Path) -> Result<String> {
+    use md5::{Digest as _, Md5};
+    let mut h = Md5::new();
+    let mut f = File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn same_content(a: &Path, b: &Path) -> bool {
+    let (Ok(mut fa), Ok(mut fb)) = (File::open(a), File::open(b)) else { return false };
+    let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let na = fa.read(&mut ba).unwrap_or(0);
+        if na == 0 {
+            return fb.read(&mut bb).unwrap_or(1) == 0;
+        }
+        if fb.read_exact(&mut bb[..na]).is_err() || ba[..na] != bb[..na] {
+            return false;
+        }
+    }
+}
+
 fn applications_dir() -> PathBuf {
     dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".local/share")).join("applications")
 }
 
 // ------------------------------------------------------ desktop entries
 
-#[derive(Debug, Default)]
-struct DesktopMeta {
-    name: String,
-    comment: String,
-    icon: String,
-    version: String,
-    categories: Vec<String>,
-    exec: String,
-    try_exec: String,
-}
-
-fn parse_desktop(text: &str) -> DesktopMeta {
-    let mut m = DesktopMeta::default();
-    let mut in_main = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_main = line == "[Desktop Entry]";
-            continue;
-        }
-        if !in_main {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else { continue };
-        let v = v.trim().to_string();
-        match k.trim() {
-            "Name" => m.name = v,
-            "Comment" => m.comment = v,
-            "Icon" => m.icon = v,
-            "X-AppImage-Version" => m.version = v,
-            "Exec" => m.exec = v,
-            "TryExec" => m.try_exec = v,
-            "Categories" => m.categories = v.split(';').filter(|s| !s.is_empty()).map(String::from).collect(),
-            _ => {}
-        }
-    }
-    m
-}
-
-/// Split an Exec line like a POSIX shell (single/double quotes, backslash
-/// escapes), keeping field codes such as `%U`.
-fn split_command(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut has = false;
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => {
-                has = true;
-                for c in chars.by_ref() {
-                    if c == '\'' {
-                        break;
-                    }
-                    cur.push(c);
-                }
-            }
-            '"' => {
-                has = true;
-                while let Some(c) = chars.next() {
-                    match c {
-                        '"' => break,
-                        '\\' => {
-                            if let Some(n) = chars.next() {
-                                cur.push(n);
-                            }
-                        }
-                        _ => cur.push(c),
-                    }
-                }
-            }
-            '\\' => {
-                if let Some(n) = chars.next() {
-                    cur.push(n);
-                    has = true;
-                }
-            }
-            c if c.is_whitespace() => {
-                if has {
-                    out.push(std::mem::take(&mut cur));
-                    has = false;
-                }
-            }
-            c => {
-                cur.push(c);
-                has = true;
-            }
-        }
-    }
-    if has {
-        out.push(cur);
-    }
-    out
-}
-
-/// Python's `shlex.quote`, which Gear Lever uses for Exec lines.
-fn shell_quote(s: &str) -> String {
-    let safe = !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c));
-    if safe { s.to_string() } else { format!("'{}'", s.replace('\'', "'\"'\"'")) }
-}
-
-/// Split an Exec line into (env vars, program, arguments).
-fn parse_exec(exec: &str) -> (Vec<String>, String, Vec<String>) {
-    let mut parts = split_command(exec).into_iter().peekable();
-    let mut env = Vec::new();
-    if parts.peek().map(String::as_str) == Some("env") {
-        parts.next();
-        while parts.peek().is_some_and(|p| p.contains('=') && !p.starts_with('/')) {
-            env.push(parts.next().unwrap());
-        }
-    }
-    let prog = parts.next().unwrap_or_default();
-    (env, prog, parts.collect())
-}
-
-fn exec_line(env: &[String], exe: &Path, args: &[String]) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if !env.is_empty() {
-        parts.push("env".into());
-        parts.extend(env.iter().cloned());
-    }
-    parts.push(shell_quote(&exe.display().to_string()));
-    parts.extend(args.iter().map(|a| if a.starts_with('%') { a.clone() } else { shell_quote(a) }));
-    parts.join(" ")
-}
-
-/// Rewrite an AppImage's own desktop file the way Gear Lever does.
-fn rewrite_desktop(text: &str, exe: &Path, icon: &str, env: &[String], args: Option<&[String]>, name: &str, version: &str) -> String {
-    let mut out = String::new();
-    let mut section = String::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with('[') {
-            if section == "[Desktop Entry]" {
-                out.push_str(&main_extra(exe, version, name));
-            }
-            section = t.to_string();
-            out.push_str(t);
-            out.push('\n');
-            continue;
-        }
-        let key = t.split_once('=').map(|(k, _)| k.trim()).unwrap_or("");
-        match key {
-            "TryExec" | "X-AppImage-Version" | "X-AppImage-Name" if section == "[Desktop Entry]" => continue,
-            "Exec" => {
-                let (_, _, orig_args) = parse_exec(&t[5..]);
-                if section == "[Desktop Entry]" {
-                    let a = args.map(<[String]>::to_vec).unwrap_or(orig_args);
-                    out.push_str(&format!("Exec={}\n", exec_line(env, exe, &a)));
-                } else {
-                    out.push_str(&format!("Exec={}\n", exec_line(&[], exe, &orig_args)));
-                }
-                continue;
-            }
-            "Icon" => {
-                out.push_str(&format!("Icon={icon}\n"));
-                continue;
-            }
-            _ => {}
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    if section == "[Desktop Entry]" {
-        out.push_str(&main_extra(exe, version, name));
-    }
-    out
-}
-
-fn main_extra(exe: &Path, version: &str, name: &str) -> String {
-    let mut s = format!("TryExec={}\n", exe.display());
-    if !version.is_empty() {
-        s.push_str(&format!("X-AppImage-Version={version}\n"));
-    }
-    s.push_str(&format!("X-AppImage-Name={name}\n"));
-    s
-}
-
-/// Gear Lever's file naming: lower-case name, spaces -> `_`, characters
-/// other than word characters, `.` and `_` removed.
-fn gearlever_basename(app_name: Option<&str>, file_stem: &str) -> String {
-    let base = match app_name.filter(|n| !n.is_empty()) {
-        Some(n) => n.to_lowercase().replace(' ', "_"),
-        None => format!("gearlever_{file_stem}"),
-    };
+/// Gear Lever's file name cleaning (`remove_special_chars(..).lower()`):
+/// everything but word characters, `.` and `_` removed.
+fn clean_file_name(s: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"[^\w._]+").unwrap());
-    let cleaned = re.replace_all(&base, "").to_lowercase();
-    if cleaned.is_empty() { "appimage".into() } else { cleaned }
+    re.replace_all(s, "").to_lowercase()
+}
+
+/// Pick the file name for a newly integrated AppImage the way Gear Lever
+/// does: the app's name, lower-cased with spaces as `_`, cleaned, plus
+/// `.appimage` (left off for terminal apps when Gear Lever's
+/// "exec-as-name-for-terminal-apps" is on). When taken, the version is
+/// appended, then a counter. Returns (file name, desktop/icon stem).
+///
+/// Unlike Gear Lever, the alternatives are cleaned too and keep the
+/// extension in the right place (Gear Lever produced
+/// `name.appimage_1_0.appimage`), a name is also taken when a desktop
+/// file of that name exists (Gear Lever overwrote it), and a dotted
+/// terminal-app name keeps its whole name as the stem.
+fn choose_file_name(folder: &Path, base: &str, version: &str, with_ext: bool, source: &Path) -> (String, String) {
+    let ext = if with_ext { ".appimage" } else { "" };
+    let stem_of = |f: &str| if with_ext { f.strip_suffix(".appimage").unwrap_or(f).to_string() } else { f.to_string() };
+    let taken = |f: &str| {
+        let p = folder.join(f);
+        (p.exists() && p != source) || applications_dir().join(format!("{}.desktop", stem_of(f))).exists()
+    };
+    let mut name = clean_file_name(&format!("{base}{ext}"));
+    let mut i = 0u32;
+    while taken(&name) {
+        let suffix = if i == 0 && !version.is_empty() { version.replace('.', "_") } else { i.to_string() };
+        name = clean_file_name(&format!("{base}_{suffix}{ext}"));
+        i += 1;
+    }
+    let stem = stem_of(&name);
+    (name, stem)
+}
+
+/// What a file contains, as far as Gear Lever's checks (GIO content
+/// types) care.
+#[derive(Debug, PartialEq)]
+enum Sniff {
+    Png,
+    Svg,
+    Text,
+    Other,
+}
+
+fn sniff(path: &Path) -> Sniff {
+    let mut buf = Vec::new();
+    let Ok(f) = File::open(path) else { return Sniff::Other };
+    let _ = f.take(4096).read_to_end(&mut buf);
+    if buf.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Sniff::Png;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let head = text.trim_start_matches('\u{feff}').trim_start();
+    if head.starts_with('<') && (head.contains("<svg") || head.contains("<!DOCTYPE svg")) {
+        return Sniff::Svg;
+    }
+    let printable = std::str::from_utf8(&buf).is_ok() && !buf.iter().any(|&b| b < 0x20 && !b"\t\n\r".contains(&b));
+    if printable && !buf.is_empty() { Sniff::Text } else { Sniff::Other }
+}
+
+/// `path` resolved (symlinks followed) when it is a regular file inside
+/// `root`. Gear Lever followed links anywhere, even out of the AppImage.
+fn file_within(root: &Path, path: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(path).ok()?;
+    let root = std::fs::canonicalize(root).ok()?;
+    (real.starts_with(&root) && real.is_file()).then_some(real)
+}
+
+/// Python's `os.path.splitext(path)[1]`.
+fn split_ext(path: &Path) -> String {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let body = name.trim_start_matches('.');
+    match body.rfind('.') {
+        Some(i) => body[i..].to_string(),
+        None => String::new(),
+    }
+}
+
+/// Move a file to the user's trash (freedesktop.org Trash spec), as Gear
+/// Lever does when removing an AppImage. Fails when the file is on another
+/// file system than the home trash; callers then delete it, like Gear Lever.
+fn trash(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let base = dirs::data_local_dir().context("no data directory")?.join("Trash");
+    let (files, info) = (base.join("files"), base.join("info"));
+    std::fs::create_dir_all(&files)?;
+    std::fs::create_dir_all(&info)?;
+    let _ = std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700));
+    let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev());
+    if dev(path.parent().unwrap_or(Path::new("/")))? != dev(&files)? {
+        bail!("not on the home file system");
+    }
+    let name = path.file_name().context("no file name")?.to_string_lossy().into_owned();
+    let date = Command::new("date")
+        .arg("+%Y-%m-%dT%H:%M:%S")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| {
+            let t = now_secs();
+            let s = t.rem_euclid(86_400);
+            format!("{}T{:02}:{:02}:{:02}", crate::util::format_date(t), s / 3600, s / 60 % 60, s % 60)
+        });
+    let encoded: String = path
+        .to_string_lossy()
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    for n in 0..1000 {
+        let entry = if n == 0 { name.clone() } else { format!("{name}.{n}") };
+        let info_path = info.join(format!("{entry}.trashinfo"));
+        let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(&info_path) else { continue };
+        if files.join(&entry).exists() {
+            let _ = std::fs::remove_file(&info_path);
+            continue;
+        }
+        use std::io::Write;
+        f.write_all(format!("[Trash Info]\nPath={encoded}\nDeletionDate={date}\n").as_bytes())?;
+        if let Err(e) = std::fs::rename(path, files.join(&entry)) {
+            let _ = std::fs::remove_file(&info_path);
+            return Err(e.into());
+        }
+        return Ok(());
+    }
+    bail!("could not name the trashed file")
+}
+
+/// Trash, or delete when the trash cannot take it (Gear Lever's order).
+fn trash_or_delete(path: &Path) {
+    if trash(path).is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// An integrated AppImage from its desktop file: one whose TryExec points
+/// at an existing AppImage (Gear Lever's discovery rule).
+fn entry_from_desktop(desktop_file: &Path) -> Option<Entry> {
+    let text = std::fs::read_to_string(desktop_file).ok()?;
+    let x = XdgEntry::parse(&text)?;
+    let exe = PathBuf::from(x.try_exec());
+    if x.try_exec().is_empty() || !exe.is_file() || !is_appimage(&exe) {
+        return None;
+    }
+    let parts = exec_parts(&x.exec());
+    let icon = x.icon();
+    Some(Entry {
+        id: desktop_file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        name: x.name(),
+        version: x.get("X-AppImage-Version"),
+        summary: x.comment(),
+        path: exe,
+        desktop_file: desktop_file.to_path_buf(),
+        icon: (!icon.is_empty()).then_some(icon),
+        categories: x.categories(),
+        exec_args: parts.arguments,
+        env_vars: parts.env_vars,
+    })
 }
 
 /// Read every integrated AppImage: desktop entries whose TryExec points at
@@ -250,33 +288,19 @@ fn gearlever_basename(app_name: Option<&str>, file_stem: &str) -> String {
 pub fn entries() -> Vec<Entry> {
     let mut out = Vec::new();
     let Ok(dir) = std::fs::read_dir(applications_dir()) else { return out };
+    // Gear Lever can be told to show only AppImages in its folder.
+    let outside = gearlever::setting_bool("manage-files-outside-default-folder", true);
+    let folder = gearlever::default_folder();
     for e in dir.flatten() {
         let path = e.path();
         if path.extension().is_none_or(|x| x != "desktop") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let m = parse_desktop(&text);
-        if m.try_exec.is_empty() {
+        let Some(entry) = entry_from_desktop(&path) else { continue };
+        if !outside && !entry.path.file_name().is_some_and(|n| folder.join(n).is_file()) {
             continue;
         }
-        let exe = PathBuf::from(&m.try_exec);
-        if !exe.is_file() || !is_appimage(&exe) {
-            continue;
-        }
-        let (env_vars, _, exec_args) = parse_exec(&m.exec);
-        out.push(Entry {
-            id: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
-            name: m.name,
-            version: m.version,
-            summary: m.comment,
-            path: exe,
-            desktop_file: path,
-            icon: (!m.icon.is_empty()).then_some(m.icon),
-            categories: m.categories,
-            exec_args,
-            env_vars,
-        });
+        out.push(entry);
     }
     out.sort_by_key(|e| e.name.to_lowercase());
     out
@@ -363,10 +387,10 @@ pub fn is_appimage(path: &Path) -> bool {
 
 struct Extracted {
     _dir: TempDir,
+    /// The AppImage's desktop file, as text.
     desktop: Option<String>,
-    icon: Option<PathBuf>,
-    /// Extension to keep for the stored icon ("" for .DirIcon).
-    icon_ext: String,
+    /// Icon to copy, and the extension to store it with ("" for .DirIcon).
+    icon: Option<(PathBuf, String)>,
 }
 
 struct TempDir(PathBuf);
@@ -386,86 +410,227 @@ impl Drop for TempDir {
     }
 }
 
-/// Pull the .desktop file and icon out of the AppImage payload.
-fn extract_meta(path: &Path, info: &ElfInfo, allow_self_extract: bool) -> Result<Extracted> {
-    let tmp = TempDir::new("appimage")?;
-    let root = tmp.0.join("root");
-    let mut ok = false;
-    if info.appimage_type == 2 && exec::has("unsquashfs") {
-        let st = Command::new("unsquashfs")
-            .args(["-q", "-n", "-f", "-o"])
-            .arg(info.payload_offset.to_string())
-            .arg("-d")
-            .arg(&root)
-            .arg(path)
-            .args(["*.desktop", ".DirIcon", "*.png", "*.svg", "*.xpm"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        ok = st.is_ok() && root.exists();
-        // .DirIcon is frequently a symlink into usr/share/icons: extract its target.
-        let diricon = root.join(".DirIcon");
-        if let Ok(target) = std::fs::read_link(&diricon)
-            && target.is_relative() && !root.join(&target).exists() {
-                let _ = Command::new("unsquashfs")
-                    .args(["-q", "-n", "-f", "-o"])
-                    .arg(info.payload_offset.to_string())
-                    .arg("-d")
-                    .arg(&root)
-                    .arg(path)
-                    .arg(&target)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
-            }
+/// Files Gear Lever looks at: every PNG, SVG and desktop file, and the
+/// top-level `.DirIcon` (its 7-Zip patterns).
+const SEVEN_ZIP_PATTERNS: &[&str] =
+    &["-ir!*.png", "-ir!*.svg", "-ir!*.desktop", "-xr!*.desktop*/", "-xr!*.svg*/", "-xr!*.png*/", "-ir0!.DirIcon"];
+
+/// The hicolor icons Gear Lever falls back to, best first.
+fn hicolor_paths(root: &Path, icon: &str) -> Vec<PathBuf> {
+    let h = root.join("usr/share/icons/hicolor");
+    vec![
+        h.join(format!("scalable/apps/{icon}.svg")),
+        h.join(format!("512x512/apps/{icon}.png")),
+        h.join(format!("256x256/apps/{icon}.png")),
+        h.join(format!("128x128/apps/{icon}.png")),
+        h.join(format!("96x96/apps/{icon}.png")),
+    ]
+}
+
+fn quiet(mut c: Command) -> bool {
+    c.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// DwarFS-based AppImages (Gear Lever tries these first).
+fn extract_dwarfs(path: &Path, root: &Path) -> bool {
+    if !exec::has("dwarfsck") || !exec::has("dwarfsextract") {
+        return false;
     }
-    if !ok && allow_self_extract {
-        // Runs code from the AppImage itself: only when the user allowed it.
-        let mut perm = std::fs::metadata(path)?.permissions();
-        perm.set_mode(perm.mode() | 0o755);
-        std::fs::set_permissions(path, perm)?;
-        let st = Command::new(path)
-            .arg("--appimage-extract")
-            .current_dir(&tmp.0)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        if st.is_ok() {
-            let _ = std::fs::rename(tmp.0.join("squashfs-root"), &root);
-            ok = root.exists();
+    let mut check = Command::new("dwarfsck");
+    check.arg(format!("--input={}", path.display())).args(["-q", "-detail=0", "--no-check"]);
+    if !quiet(check) || std::fs::create_dir_all(root).is_err() {
+        return false;
+    }
+    let mut x = Command::new("dwarfsextract");
+    x.arg(format!("--input={}", path.display()))
+        .arg(format!("--output={}", root.display()))
+        .args(["--pattern=**.png", "--pattern=**.svg", "--pattern=**.desktop", "--pattern=.DirIcon"]);
+    quiet(x)
+}
+
+/// 7-Zip, with Gear Lever's patterns. Gear Lever accepts a failed run when
+/// the needed files came out anyway; so does Haul.
+fn extract_7z(path: &Path, dir: &Path, root: &Path) -> bool {
+    let Some(prog) = ["7zz", "7z"].into_iter().find(|p| exec::has(p)) else { return false };
+    let mut x = Command::new(prog);
+    x.arg("x").arg(path).arg(format!("-o{}", root.display())).args(["-y", "-bso0", "-bsp0"]).args(SEVEN_ZIP_PATTERNS).current_dir(dir);
+    quiet(x) || find_desktop(root).is_some()
+}
+
+/// unsquashfs: the top-level desktop file and .DirIcon first, then the
+/// icon files the desktop file names and the targets of any links.
+fn extract_unsquashfs(path: &Path, info: &ElfInfo, root: &Path) -> bool {
+    if info.appimage_type != 2 || !exec::has("unsquashfs") {
+        return false;
+    }
+    let run = |names: &[String]| {
+        let mut c = Command::new("unsquashfs");
+        c.args(["-q", "-n", "-f", "-o"]).arg(info.payload_offset.to_string()).arg("-d").arg(root).arg(path).args(names);
+        quiet(c);
+    };
+    run(&["*.desktop".into(), ".DirIcon".into()]);
+    if !root.exists() {
+        return false;
+    }
+    let mut wanted: Vec<String> = Vec::new();
+    if let Some(icon) = find_desktop(root).as_deref().and_then(XdgEntry::parse).map(|x| icon_stem(&x.icon()))
+        && !icon.is_empty()
+    {
+        wanted.push(format!("{icon}.svg"));
+        wanted.push(format!("{icon}.png"));
+        for p in hicolor_paths(Path::new(""), &icon) {
+            wanted.push(p.to_string_lossy().into_owned());
         }
     }
-    if !ok {
-        return Ok(Extracted { _dir: tmp, desktop: None, icon: None, icon_ext: String::new() });
+    // A text .DirIcon naming its image (handled by find_icon).
+    if let Ok(t) = std::fs::read_to_string(root.join(".DirIcon")) {
+        let t = t.trim().trim_start_matches('/');
+        if !t.is_empty() && !t.contains('\n') {
+            wanted.push(t.to_string());
+        }
     }
-    let desktop = std::fs::read_dir(&root)?
+    if !wanted.is_empty() {
+        run(&wanted);
+    }
+    // Links (.DirIcon nearly always is one) need their targets too.
+    for _ in 0..3 {
+        let mut targets = Vec::new();
+        for name in std::iter::once(".DirIcon".to_string()).chain(wanted.iter().cloned()) {
+            let p = root.join(&name);
+            if let Ok(t) = std::fs::read_link(&p)
+                && !p.exists()
+            {
+                let rel = if t.is_absolute() {
+                    t.strip_prefix("/").map(Path::to_path_buf).unwrap_or(t)
+                } else {
+                    Path::new(&name).parent().unwrap_or(Path::new("")).join(t)
+                };
+                targets.push(rel.to_string_lossy().into_owned());
+            }
+        }
+        if targets.is_empty() {
+            break;
+        }
+        run(&targets);
+        wanted.extend(targets);
+    }
+    true
+}
+
+/// `--appimage-extract`: runs code from the AppImage, so only when the
+/// user allowed it (Gear Lever's "block unsafe extractor" is on by default
+/// too). Runs a copy, never the user's file.
+fn extract_by_running(path: &Path, dir: &Path, root: &Path) -> bool {
+    let copy = dir.join("app.appimage");
+    if std::fs::copy(path, &copy).is_err()
+        || std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).is_err()
+    {
+        return false;
+    }
+    let mut c = Command::new(&copy);
+    c.arg("--appimage-extract").current_dir(dir);
+    quiet(c);
+    root.exists()
+}
+
+/// The AppImage's top-level desktop file. Gear Lever takes the first one
+/// the directory listing returns; Haul the first by name, so the choice
+/// does not depend on the file system.
+fn find_desktop(root: &Path) -> Option<String> {
+    let mut names: Vec<PathBuf> = std::fs::read_dir(root)
+        .ok()?
         .flatten()
         .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|e| e == "desktop"))
-        .and_then(|p| std::fs::read_to_string(p).ok());
-    // Same order as Gear Lever: .DirIcon (stored without an extension),
-    // then <Icon>.svg, then <Icon>.png.
-    let icon_name = desktop.as_deref().map(parse_desktop).map(|m| m.icon).unwrap_or_default();
-    let icon_name = icon_name.trim_end_matches(".png").trim_end_matches(".svg").to_string();
-    let mut icon = None;
-    let mut icon_ext = String::new();
-    if let Ok(c) = std::fs::canonicalize(root.join(".DirIcon"))
-        && c.starts_with(&root) && c.is_file() {
-            icon = Some(c);
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".desktop")))
+        .collect();
+    names.sort();
+    names.into_iter().find_map(|p| {
+        let real = file_within(root, &p)?;
+        let bytes = std::fs::read(real).ok()?;
+        (!bytes.iter().take(4096).any(|&b| b == 0)).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    })
+}
+
+/// The Icon key without a `.png`/`.svg` suffix.
+fn icon_stem(icon: &str) -> String {
+    icon.strip_suffix(".png").or_else(|| icon.strip_suffix(".svg")).unwrap_or(icon).to_string()
+}
+
+/// Gear Lever's icon choice for the Icon key `icon`:
+/// 1. `.DirIcon` when it is a PNG or SVG (stored without an extension);
+///    Gear Lever also read a text .DirIcon as a path, but on the host
+///    instead of inside the AppImage, so it never worked; Haul looks
+///    inside the AppImage.
+/// 2. `<icon>.svg`, else `<icon>.png` at the top level;
+/// 3. unless an SVG was found there, a hicolor icon from inside the
+///    AppImage, which then wins over the top-level PNG.
+fn find_icon(root: &Path, icon: &str) -> Option<(PathBuf, String)> {
+    let icon = icon_stem(icon);
+    if icon.is_empty() {
+        return None;
+    }
+    let dir_icon = root.join(".DirIcon");
+    if let Some(real) = file_within(root, &dir_icon) {
+        match sniff(&real) {
+            Sniff::Png | Sniff::Svg => return Some((real, String::new())),
+            Sniff::Text => {
+                let named = std::fs::read_to_string(&real).unwrap_or_default();
+                let named = root.join(named.trim().trim_start_matches('/'));
+                if let Some(t) = file_within(root, &named)
+                    && matches!(sniff(&t), Sniff::Png | Sniff::Svg)
+                {
+                    return Some((t, split_ext(&named)));
+                }
+            }
+            Sniff::Other => {}
         }
-    if icon.is_none() && !icon_name.is_empty() {
-        for ext in ["svg", "png", "xpm"] {
-            let p = root.join(format!("{icon_name}.{ext}"));
-            if p.exists() {
-                icon = Some(p);
-                icon_ext = format!(".{ext}");
+    }
+    let mut found: Option<(PathBuf, String)> = None;
+    let mut last = root.join(format!("{icon}.svg"));
+    for ext in [".svg", ".png"] {
+        last = root.join(format!("{icon}{ext}"));
+        if let Some(real) = file_within(root, &last) {
+            found = Some((real, ext.to_string()));
+            break;
+        }
+    }
+    let svg_found = file_within(root, &last).is_some() && split_ext(&last) == ".svg";
+    if !svg_found {
+        for p in hicolor_paths(root, &icon) {
+            if let Some(real) = file_within(root, &p) {
+                found = Some((real, split_ext(&p)));
                 break;
             }
         }
     }
-    Ok(Extracted { _dir: tmp, desktop, icon, icon_ext })
+    found
 }
 
+/// Read the desktop file and icon out of an AppImage, with the tools Gear
+/// Lever uses in its order (DwarFS, 7-Zip, unsquashfs, then running the
+/// AppImage only when allowed). Fails when none can read it: Haul used to
+/// integrate such files with a placeholder name and icon.
+fn extract_meta(path: &Path, info: &ElfInfo, allow_self_extract: bool) -> Result<Extracted> {
+    let tmp = TempDir::new("appimage")?;
+    let root = tmp.0.join("squashfs-root");
+    let ok = extract_dwarfs(path, &root)
+        || extract_7z(path, &tmp.0, &root)
+        || extract_unsquashfs(path, info, &root)
+        || (allow_self_extract && extract_by_running(path, &tmp.0, &root));
+    if !ok {
+        bail!(
+            "Haul could not read this AppImage. Install 7-Zip (7zip or p7zip) or squashfs-tools (unsquashfs){}",
+            if allow_self_extract { "." } else { ", or allow reading AppImages by running them in Settings." }
+        );
+    }
+    let desktop = find_desktop(&root);
+    let icon = desktop.as_deref().and_then(XdgEntry::parse).and_then(|x| find_icon(&root, &x.icon()));
+    Ok(Extracted { _dir: tmp, desktop, icon })
+}
 
 // --------------------------------------------------------------- hashing
 
@@ -937,127 +1102,207 @@ impl AppImage {
         p
     }
 
-    /// Integrate an AppImage file, Gear Lever style.
-    pub fn integrate(&self, file: &Path, sink: Sink) -> Result<Entry> {
+    /// The integrated AppImage `file` is a copy of, if any (Gear Lever
+    /// treats such a file as installed).
+    pub fn integrated_copy(file: &Path) -> Option<Entry> {
+        let file = std::fs::canonicalize(file).ok()?;
+        let size = std::fs::metadata(&file).ok()?.len();
+        entries().into_iter().find(|e| {
+            e.path == file || (std::fs::metadata(&e.path).is_ok_and(|m| m.len() == size) && same_content(&e.path, &file))
+        })
+    }
+
+    /// Read an AppImage's name and whether an app of that name is already
+    /// integrated (Gear Lever then asks to keep both or replace).
+    pub fn check(&self, file: &Path) -> Result<FileCheck> {
+        let info = inspect(file)?;
+        if let Some(e) = Self::integrated_copy(file) {
+            return Ok(FileCheck { name: e.name.clone(), integrated: Some(e), same_name: None });
+        }
+        let ex = extract_meta(file, &info, self.cfg.appimage.allow_self_extract)?;
+        let name = ex.desktop.as_deref().and_then(XdgEntry::parse).map(|x| x.name()).unwrap_or_default();
+        let same_name = (!name.is_empty()).then(|| entries().into_iter().find(|e| e.name == name)).flatten();
+        Ok(FileCheck { name, integrated: None, same_name })
+    }
+
+    /// Integrate an AppImage file the way Gear Lever does. When an app with
+    /// the same name is integrated, `duplicate` says what to do (Gear Lever
+    /// asks); None integrates alongside it.
+    pub fn integrate(&self, file: &Path, duplicate: Option<Duplicate>, sink: Sink) -> Result<Entry> {
         let _g = self.lock.lock().unwrap();
         let file = std::fs::canonicalize(file)?;
         let info = inspect(&file)?;
+        if let Some(e) = Self::integrated_copy(&file) {
+            bail!("{} is already integrated ({})", e.name, e.path.display());
+        }
         sink(Event::Status { text: "Reading AppImage".into(), fraction: None });
         let ex = extract_meta(&file, &info, self.cfg.appimage.allow_self_extract)?;
-        let meta = ex.desktop.as_deref().map(parse_desktop).unwrap_or_default();
-        let file_stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-
-        if let Some(existing) = entries().into_iter().find(|e| e.path == file) {
-            bail!("{} is already integrated", existing.name);
-        }
-
-        let folder = self.folder();
-        std::fs::create_dir_all(&folder)?;
-        let base = gearlever_basename(Some(meta.name.as_str()), &file_stem);
-        let mut stem = base.clone();
-        let mut i = 0;
-        while folder.join(format!("{stem}.appimage")).exists() && folder.join(format!("{stem}.appimage")) != file {
-            stem = if i == 0 && !meta.version.is_empty() {
-                format!("{base}_{}", meta.version.replace('.', "_"))
-            } else {
-                format!("{base}_{i}")
-            };
-            i += 1;
-        }
-        let dest = folder.join(format!("{stem}.appimage"));
-        if dest != file {
-            let verb = if self.cfg.appimage.move_on_install { "Moving" } else { "Copying" };
-            sink(Event::Log(format!("{verb} {} -> {}", file.display(), dest.display())));
-            if self.cfg.appimage.move_on_install {
-                if std::fs::rename(&file, &dest).is_err() {
-                    std::fs::copy(&file, &dest)?;
-                    std::fs::remove_file(&file)?;
-                }
-            } else {
-                std::fs::copy(&file, &dest)?;
-            }
-        }
-        let mut perm = std::fs::metadata(&dest)?.permissions();
-        perm.set_mode(perm.mode() | 0o755);
-        std::fs::set_permissions(&dest, perm)?;
-
-        let entry = self.write_integration(&dest, &stem, &ex, &meta, &["DESKTOPINTEGRATION=1".to_string()], None)?;
-        // Record the shipped default arguments the way Gear Lever does.
-        let mut ini = Ini::load();
-        let section = format!("app.{}", app_key(&dest));
-        ini.set(&section, "file_path", &dest.display().to_string());
-        ini.set(&section, "default_exec_arguments", &entry.exec_args.join(" "));
-        if let Err(e) = ini.save() {
-            log::warn!("could not update gearlever.conf: {e:#}");
-        }
-        refresh_desktop_db();
+        let name = ex.desktop.as_deref().and_then(XdgEntry::parse).map(|x| x.name()).unwrap_or_default();
+        let same = (!name.is_empty()).then(|| entries().into_iter().find(|e| e.name == name)).flatten();
+        let mode = match (same, duplicate) {
+            (Some(old), Some(Duplicate::Replace)) => Mode::Replace(old),
+            (Some(_), Some(Duplicate::Keep)) => Mode::Keep,
+            _ => Mode::New,
+        };
+        let entry = self.install_file(&file, &ex, mode, sink)?;
         sink(Event::Log(format!("Integrated {} {}", entry.name, entry.version).trim_end().to_string()));
         Ok(entry)
     }
 
-    /// Write icon + desktop entry for `dest` under the name `stem`.
-    fn write_integration(
-        &self,
-        dest: &Path,
-        stem: &str,
-        ex: &Extracted,
-        meta: &DesktopMeta,
-        env: &[String],
-        args: Option<&[String]>,
-    ) -> Result<Entry> {
+    /// Gear Lever's `install_file`. `source` is the AppImage to integrate;
+    /// for [`Mode::Update`] a download next to the old file.
+    fn install_file(&self, source: &Path, ex: &Extracted, mode: Mode, sink: Sink) -> Result<Entry> {
+        let xdg = ex.desktop.as_deref().and_then(XdgEntry::parse);
+        let parsed = ex.desktop.as_deref().and_then(DesktopFile::parse);
+        let source_stem = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let source_stem = Path::new(&source_stem).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let app_name = xdg.as_ref().map(XdgEntry::name).filter(|n| !n.is_empty()).unwrap_or_else(|| source_stem.clone());
+        let version = xdg.as_ref().map(|x| x.get("X-AppImage-Version")).unwrap_or_default();
+
+        // Names: an update or replacement keeps the old ones.
+        let (dest, stem) = match &mode {
+            Mode::Replace(old) | Mode::Update(old) => (old.path.clone(), old.id.clone()),
+            Mode::New | Mode::Keep => {
+                let folder = self.folder();
+                std::fs::create_dir_all(&folder)?;
+                let terminal_name = gearlever::setting_bool("exec-as-name-for-terminal-apps", false)
+                    && xdg.as_ref().is_some_and(XdgEntry::terminal);
+                let base = match &xdg {
+                    Some(x) => x.name().to_lowercase().replace(' ', "_"),
+                    None => format!("gearlever_{source_stem}"),
+                };
+                let (fname, stem) = choose_file_name(&folder, &base, &version, !terminal_name, source);
+                (folder.join(fname), stem)
+            }
+        };
+
+        // Arguments the user changed survive an update or replacement:
+        // kept when they differ from the defaults the old build shipped.
+        let mut ini = Ini::load();
+        let key = format!("app.{}", app_key(&dest));
+        let shipped = exec_parts(&xdg.as_ref().map(XdgEntry::exec).unwrap_or_default()).arguments;
+        let mut args = shipped.clone();
+        let mut env: Vec<String> = Vec::new();
+        if let Mode::Replace(old) | Mode::Update(old) = &mode {
+            let previous_default = ini.get(&key, "default_exec_arguments").unwrap_or("").to_string();
+            if !old.exec_args.is_empty() && old.exec_args.join(" ") != previous_default {
+                args = old.exec_args.clone();
+            }
+            env = old.env_vars.clone();
+        }
+        if !env.iter().any(|v| v.starts_with("DESKTOPINTEGRATION=")) {
+            env.push("DESKTOPINTEGRATION=1".into());
+        }
+
+        // Place the file. Gear Lever copies, then deletes the original when
+        // moving; Haul links instead of copying where it can. A file that is
+        // already in the AppImage folder is moved, not duplicated.
+        let moving = match &mode {
+            Mode::Update(_) => true,
+            _ => self.cfg.appimage.move_on_install || source.parent() == dest.parent(),
+        };
+        if let Mode::Replace(old) = &mode {
+            // Gear Lever removes the old version first; its file goes to the trash.
+            sink(Event::Log(format!("Moving the previous {} to the trash", old.name)));
+            trash_or_delete(&old.path);
+            let _ = std::fs::remove_file(&old.desktop_file);
+        }
+        if source != dest {
+            sink(Event::Log(format!("{} {} -> {}", if moving { "Moving" } else { "Copying" }, source.display(), dest.display())));
+            if let Mode::Update(_) = mode {
+                std::fs::rename(source, &dest)?;
+            } else {
+                let _ = std::fs::remove_file(&dest);
+                if std::fs::hard_link(source, &dest).is_err() {
+                    std::fs::copy(source, &dest)?;
+                }
+            }
+        }
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))?;
+
+        // Icon, kept next to the AppImages.
         let folder = dest.parent().unwrap_or(Path::new("/")).to_path_buf();
         let icon = match &ex.icon {
-            Some(src) => {
+            Some((src, ext)) => {
                 let icons = folder.join(".icons");
                 std::fs::create_dir_all(&icons)?;
-                // Gear Lever keeps the source extension (none for .DirIcon).
-                let target = icons.join(format!("{stem}{}", ex.icon_ext));
+                let target = icons.join(format!("{stem}{ext}"));
                 std::fs::copy(src, &target)?;
                 target.display().to_string()
             }
             None => "applications-other".to_string(),
         };
-        let name = if meta.name.is_empty() { stem.to_string() } else { meta.name.clone() };
-        let source = ex.desktop.clone().unwrap_or_else(|| {
-            format!("[Desktop Entry]\nType=Application\nName={name}\nExec=AppRun %U\nIcon=x\nCategories=Utility;\nTerminal=false\n")
+        // An update can change the icon type; Gear Lever left the old file.
+        if let Mode::Replace(old) | Mode::Update(old) = &mode
+            && let Some(i) = &old.icon
+            && i.contains("/.icons/")
+            && *i != icon
+        {
+            let _ = std::fs::remove_file(i);
+        }
+
+        // The desktop entry: the AppImage's own, re-written by
+        // desktop-entry-lib with Gear Lever's changes.
+        let mut d = parsed.unwrap_or_else(|| DesktopFile {
+            type_: "Application".into(),
+            name: crate::desktop_entry::TKey { default: app_name.clone(), ..Default::default() },
+            terminal: Some(false),
+            categories: vec!["Utility".into()],
+            ..Default::default()
         });
-        let text = rewrite_desktop(&source, dest, &icon, env, args, &name, &meta.version);
-        let desktop_file = applications_dir().join(format!("{}.desktop", stem.replace(' ', "_")));
+        let dest_str = dest.display().to_string();
+        d.try_exec = Some(dest_str.clone());
+        if let Mode::Keep = mode {
+            let v = if version.is_empty() { md5_hex(source)?[..6].to_string() } else { version.clone() };
+            d.name.default = format!("{app_name} ({v})");
+        }
+        d.icon = Some(icon.clone());
+        for (_, a) in &mut d.actions {
+            a.icon = Some(icon.clone());
+            if let Some(e) = &a.exec {
+                let mut parts = vec![dest_str.clone()];
+                parts.extend(exec_parts(e).arguments);
+                a.exec = Some(shlex_join(&parts));
+            }
+        }
+        if !version.is_empty() {
+            d.custom.set("X-AppImage-Version", &version);
+        }
+        d.custom.set("X-AppImage-Name", &app_name);
+        // Gear Lever joins the arguments unquoted, which splits any argument
+        // with a space in it; Haul quotes them.
+        let mut exec = format!("env {} {}", env.join(" "), shlex_quote(&dest_str));
+        if !args.is_empty() {
+            exec.push(' ');
+            exec.push_str(&shlex_join(&args));
+        }
+        d.exec = Some(exec);
         std::fs::create_dir_all(applications_dir())?;
-        std::fs::write(&desktop_file, &text)?;
-        let m = parse_desktop(&text);
-        let (env_vars, _, exec_args) = parse_exec(&m.exec);
-        Ok(Entry {
-            id: stem.to_string(),
-            name: m.name,
-            version: m.version,
-            summary: m.comment,
-            path: dest.to_path_buf(),
-            desktop_file,
-            icon: Some(icon),
-            categories: m.categories,
-            exec_args,
-            env_vars,
-        })
+        let desktop_file = applications_dir().join(format!("{}.desktop", stem.replace(' ', "_")));
+        std::fs::write(&desktop_file, d.to_text())?;
+
+        // gearlever.conf: the shipped arguments, the name and the path. A
+        // replacement keeps the app's update source (Gear Lever lost it).
+        ini.set(&key, "default_exec_arguments", &shipped.join(" "));
+        ini.set(&key, "name", &app_name);
+        ini.set(&key, "file_path", &dest_str);
+        if let Err(e) = ini.save() {
+            log::warn!("could not update gearlever.conf: {e:#}");
+        }
+
+        if moving && source != dest && source.exists() {
+            let _ = std::fs::remove_file(source);
+        }
+        refresh_desktop_db();
+        entry_from_desktop(&desktop_file).context("the new desktop entry could not be read back")
     }
 
-    /// Replace an integrated AppImage with a new build, keeping its name,
-    /// arguments and environment (Gear Lever's "replace" update).
+    /// Replace an integrated AppImage with a downloaded build (Gear Lever's
+    /// update: names, arguments the user changed and environment kept).
     fn replace_in_place(&self, e: &Entry, new_file: &Path, sink: Sink) -> Result<()> {
         let info = inspect(new_file).context("downloaded file is not a valid AppImage")?;
         let ex = extract_meta(new_file, &info, self.cfg.appimage.allow_self_extract)?;
-        let meta = ex.desktop.as_deref().map(parse_desktop).unwrap_or_default();
-        let mut perm = std::fs::metadata(new_file)?.permissions();
-        perm.set_mode(perm.mode() | 0o755);
-        std::fs::set_permissions(new_file, perm)?;
-        std::fs::rename(new_file, &e.path)?;
-        // Icon/desktop entry may have changed with the new version.
-        if let Some(i) = &e.icon
-            && i.contains("/.icons/") {
-                let _ = std::fs::remove_file(i);
-            }
-        let env = if e.env_vars.is_empty() { vec!["DESKTOPINTEGRATION=1".to_string()] } else { e.env_vars.clone() };
-        let updated = self.write_integration(&e.path, &e.id, &ex, &meta, &env, Some(&e.exec_args))?;
+        let updated = self.install_file(new_file, &ex, Mode::Update(e.clone()), sink)?;
         sink(Event::Log(format!("Updated {} to {}", updated.name, if updated.version.is_empty() { "the latest build" } else { &updated.version })));
         Ok(())
     }
@@ -1078,7 +1323,9 @@ impl AppImage {
 
 fn refresh_desktop_db() {
     if exec::has("update-desktop-database") {
-        let _ = Command::new("update-desktop-database").arg(applications_dir()).status();
+        let mut c = Command::new("update-desktop-database");
+        c.arg(applications_dir()).arg("-q");
+        quiet(c);
     }
 }
 
@@ -1164,7 +1411,7 @@ impl Backend for AppImage {
     /// `ids` are paths to AppImage files.
     fn install(&self, ids: &[String], sink: Sink) -> Result<()> {
         for path in ids {
-            self.integrate(Path::new(path), sink)?;
+            self.integrate(Path::new(path), None, sink)?;
         }
         Ok(())
     }
@@ -1174,8 +1421,8 @@ impl Backend for AppImage {
         let mut ini = Ini::load();
         for id in ids {
             let e = Self::find(id)?;
-            sink(Event::Log(format!("Removing {}", e.path.display())));
-            let _ = std::fs::remove_file(&e.path);
+            sink(Event::Log(format!("Moving {} to the trash", e.path.display())));
+            trash_or_delete(&e.path);
             let _ = std::fs::remove_file(&e.desktop_file);
             if let Some(i) = &e.icon
                 && i.contains("/.icons/") {
@@ -1213,7 +1460,6 @@ impl Backend for AppImage {
                 return Err(err);
             }
         }
-        refresh_desktop_db();
         Ok(())
     }
 }
@@ -1224,31 +1470,55 @@ mod tests {
 
     #[test]
     fn gearlever_names() {
-        assert_eq!(gearlever_basename(Some("SDR++ Brown"), "x"), "sdr_brown");
-        assert_eq!(gearlever_basename(Some("Trezor Suite"), "x"), "trezor_suite");
-        assert_eq!(gearlever_basename(None, "Foo-1.2"), "gearlever_foo1.2");
+        assert_eq!(clean_file_name("sdr++_brown.appimage"), "sdr_brown.appimage");
+        assert_eq!(clean_file_name("gearlever_Foo-1.2.appimage"), "gearlever_foo1.2.appimage");
+        let dir = std::env::temp_dir().join(format!("haul-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("download.AppImage");
+        assert_eq!(choose_file_name(&dir, "haul_test_zz_app", "1.2", true, &src), ("haul_test_zz_app.appimage".into(), "haul_test_zz_app".into()));
+        std::fs::write(dir.join("haul_test_zz_app.appimage"), "").unwrap();
+        assert_eq!(choose_file_name(&dir, "haul_test_zz_app", "1.2", true, &src).0, "haul_test_zz_app_1_2.appimage");
+        std::fs::write(dir.join("haul_test_zz_app_1_2.appimage"), "").unwrap();
+        assert_eq!(choose_file_name(&dir, "haul_test_zz_app", "1.2", true, &src).0, "haul_test_zz_app_1.appimage");
+        assert_eq!(choose_file_name(&dir, "node.js", "", false, &src), ("node.js".into(), "node.js".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Apply a downloaded build to an integrated AppImage, as an update
+    /// does (used to compare against Gear Lever; needs files, so ignored).
+    #[test]
+    #[ignore]
+    fn update_harness() {
+        let (Ok(id), Ok(file)) = (std::env::var("HAUL_TEST_UPDATE_ID"), std::env::var("HAUL_TEST_UPDATE_FILE")) else { return };
+        let a = AppImage::new(&Config::default());
+        let e = AppImage::find(&id).unwrap();
+        // Downloads land next to the old file.
+        let tmp = e.path.with_file_name(format!(".{id}.haul-download"));
+        std::fs::copy(&file, &tmp).unwrap();
+        a.replace_in_place(&e, &tmp, &|_| {}).unwrap();
     }
 
     #[test]
-    fn exec_round_trip() {
-        let (env, prog, args) = parse_exec("env DESKTOPINTEGRATION=1 /home/u/AppImages/sdr_brown.appimage %U");
-        assert_eq!(env, ["DESKTOPINTEGRATION=1"]);
-        assert_eq!(prog, "/home/u/AppImages/sdr_brown.appimage");
-        assert_eq!(args, ["%U"]);
-        let line = exec_line(&env, Path::new("/a b/x.appimage"), &args);
-        assert_eq!(line, "env DESKTOPINTEGRATION=1 '/a b/x.appimage' %U");
-        assert_eq!(parse_exec(&line).1, "/a b/x.appimage");
-    }
-
-    #[test]
-    fn desktop_rewrite() {
-        let src = "[Desktop Entry]\nName=Foo\nExec=AppRun --x %U\nTryExec=AppRun\nIcon=foo\n\n[Desktop Action New]\nName=New\nExec=AppRun --new\n";
-        let out = rewrite_desktop(src, Path::new("/h/AppImages/foo.appimage"), "/h/AppImages/.icons/foo", &["DESKTOPINTEGRATION=1".into()], None, "Foo", "1.2");
-        assert!(out.contains("Exec=env DESKTOPINTEGRATION=1 /h/AppImages/foo.appimage --x %U\n"));
-        assert!(out.contains("TryExec=/h/AppImages/foo.appimage\n"));
-        assert!(out.contains("X-AppImage-Version=1.2\nX-AppImage-Name=Foo\n"));
-        assert!(out.contains("Exec=/h/AppImages/foo.appimage --new\n"));
-        assert_eq!(out.matches("TryExec").count(), 1);
+    fn icon_choice() {
+        let root = std::env::temp_dir().join(format!("haul-icons-{}", std::process::id()));
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        std::fs::create_dir_all(root.join("usr/share/icons/hicolor/256x256/apps")).unwrap();
+        std::fs::write(root.join("app.png"), png).unwrap();
+        // A top-level PNG loses to a hicolor icon (Gear Lever prefers those).
+        std::fs::write(root.join("usr/share/icons/hicolor/256x256/apps/app.png"), png).unwrap();
+        let (p, ext) = find_icon(&root, "app").unwrap();
+        assert!(p.ends_with("256x256/apps/app.png") && ext == ".png");
+        // A top-level SVG wins.
+        std::fs::write(root.join("app.svg"), "<svg/>").unwrap();
+        assert_eq!(find_icon(&root, "app.svg").unwrap().1, ".svg");
+        // .DirIcon wins over everything and is stored without an extension.
+        std::os::unix::fs::symlink("app.png", root.join(".DirIcon")).unwrap();
+        assert_eq!(find_icon(&root, "app").unwrap().1, "");
+        // ...but never points out of the AppImage.
+        std::fs::remove_file(root.join(".DirIcon")).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", root.join(".DirIcon")).unwrap();
+        assert_eq!(find_icon(&root, "app").unwrap().1, ".svg");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

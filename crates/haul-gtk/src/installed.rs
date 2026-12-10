@@ -1,6 +1,6 @@
 //! Installed software.
 
-use crate::app::{App, Job};
+use crate::app::App;
 use crate::details;
 use crate::widgets::*;
 use adw::prelude::*;
@@ -119,8 +119,7 @@ pub fn choose_appimage(app: &Rc<App>) {
 }
 
 pub fn integrate_appimage(app: &Rc<App>, path: std::path::PathBuf) {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    app.run_job(&format!("Integrating {name}"), Job::AppImage(path), || {});
+    app.open_file(path);
 }
 
 impl Installed {

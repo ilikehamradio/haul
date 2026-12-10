@@ -53,9 +53,46 @@ Kirigami.ApplicationWindow {
         if (["explore", "installed", "updates", "settings"].includes(page)) showSection(page)
         if (file) openFile(file)
     }
-    // A file opened from the file manager: AppImage, .deb or .rpm.
+    // An AppImage, .deb or .rpm (file manager, Add AppImage, drag and drop).
+    // Like Gear Lever, asks first when an app of the same name is integrated.
     function openFile(path) {
-        job.start(backend.openTitle(path), "open", "", path, () => root.refreshStatus())
+        backend.checkFile(path)
+    }
+    function startOpen(path, duplicate) {
+        job.start(backend.openTitle(path), "open", duplicate, path, () => root.refreshStatus())
+    }
+    Connections {
+        target: root.backend
+        function onFileChecked(path, integrated, sameName) {
+            if (integrated !== "") {
+                root.showPassiveNotification(integrated + " is already integrated")
+            } else if (sameName !== "") {
+                conflictDialog.path = path
+                conflictDialog.appName = sameName
+                conflictDialog.open()
+            } else {
+                root.startOpen(path, "")
+            }
+        }
+    }
+    Kirigami.PromptDialog {
+        id: conflictDialog
+        property string path: ""
+        property string appName: ""
+        title: "Conflict with “" + appName + "”"
+        subtitle: "There is already an app with the same name, how do you want to proceed? A replaced AppImage is moved to the trash."
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: "Keep both"
+                onTriggered: { conflictDialog.close(); root.startOpen(conflictDialog.path, "keep") }
+            },
+            Kirigami.Action {
+                text: "Replace"
+                icon.name: "document-replace"
+                onTriggered: { conflictDialog.close(); root.startOpen(conflictDialog.path, "replace") }
+            }
+        ]
     }
     function closeLayers() {
         if (pageStack.layers.depth > 1) pageStack.layers.pop(pageStack.layers.get(0))
@@ -195,7 +232,7 @@ Kirigami.ApplicationWindow {
         nameFilters: ["AppImages (*.AppImage *.appimage)", "All files (*)"]
         onAccepted: {
             const path = decodeURIComponent(selectedFile.toString().replace("file://", ""))
-            job.start("Integrating AppImage", "appimage", "appimage", path, () => {})
+            root.openFile(path)
         }
     }
 
@@ -206,7 +243,7 @@ Kirigami.ApplicationWindow {
             for (const u of drop.urls) {
                 const p = decodeURIComponent(u.toString().replace("file://", ""))
                 if (backend.isAppImage(p)) {
-                    job.start("Integrating AppImage", "appimage", "appimage", p, () => {})
+                    root.openFile(p)
                     return
                 }
             }
