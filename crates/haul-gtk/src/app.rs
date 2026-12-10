@@ -2,6 +2,7 @@
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use haul_core::batch::Batch;
 use haul_core::model::{Action, Event, Source, SourceState, Transaction};
 use haul_core::Engine;
 use haul_core::backend::appimage::Duplicate;
@@ -9,6 +10,9 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// Characters of job output kept in the progress dialog.
+const LOG_LIMIT: i32 = 200_000;
 
 /// Long running operations the GUI can start.
 pub enum Job {
@@ -229,68 +233,87 @@ impl App {
         };
         let pulse = Rc::new(RefCell::new(Some(pulse)));
 
-        let (tx, rx) = async_channel::unbounded::<Event>();
+        // Events arrive in batches (see haul_core::batch): handling every
+        // line or progress tick on its own kept the main loop too busy.
+        let (tx, rx) = async_channel::unbounded::<Batch>();
         let engine = self.engine.clone();
         let result = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<(), String>>));
         let result2 = result.clone();
         std::thread::spawn(move || {
-            let sink = move |e: Event| {
-                let _ = tx.send_blocking(e);
+            let deliver = move |b: Batch| {
+                let _ = tx.send_blocking(b);
             };
-            let r = match job {
-                Job::Tx(t) => engine.run(&t, &sink),
-                Job::UpdateAll => engine.update_all(&sink),
-                Job::UpdateHaul => engine.update_haul(&sink),
-                Job::CleanCache => engine.clean_cache(&sink),
-                Job::RemoveOrphans => engine.remove_orphans(&sink),
-                Job::OpenFile(p, dup) => engine.open_file(&p, dup, &sink),
-                Job::Demo => haul_core::util::demo_job(&sink),
-            };
+            let r = haul_core::batch::batched(deliver, |sink| match job {
+                Job::Tx(t) => engine.run(&t, sink),
+                Job::UpdateAll => engine.update_all(sink),
+                Job::UpdateHaul => engine.update_haul(sink),
+                Job::CleanCache => engine.clean_cache(sink),
+                Job::RemoveOrphans => engine.remove_orphans(sink),
+                Job::OpenFile(p, dup) => engine.open_file(&p, dup, sink),
+                Job::Demo => haul_core::util::demo_job(sink),
+            });
             *result2.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
-            // Dropping the sender (with `sink`) ends the receive loop.
+            // Dropping the sender (with `deliver`) ends the receive loop.
         });
 
         let app = self.clone();
         glib::spawn_future_local(async move {
             let mut end = log_buf.end_iter();
-            while let Ok(ev) = rx.recv().await {
-                match ev {
-                    Event::Log(line) => {
-                        log_buf.insert(&mut end, &line);
-                        log_buf.insert(&mut end, "\n");
-                        let mark = log_buf.create_mark(None, &log_buf.end_iter(), false);
-                        log_view.scroll_mark_onscreen(&mark);
-                        log_buf.delete_mark(&mark);
+            while let Ok(batch) = rx.recv().await {
+                if !batch.log.is_empty() {
+                    let mut text = batch.log.join("\n");
+                    text.push('\n');
+                    log_buf.insert(&mut end, &text);
+                    // Keep only the tail: a huge buffer is slow to lay out.
+                    let excess = log_buf.char_count() - LOG_LIMIT;
+                    if excess > 0 {
+                        let mut cut = log_buf.iter_at_offset(excess + LOG_LIMIT / 4);
+                        cut.forward_line();
+                        log_buf.delete(&mut log_buf.start_iter(), &mut cut);
+                        end = log_buf.end_iter();
                     }
-                    Event::Status { text, fraction } => {
-                        status.set_text(&text);
-                        // With per-source rows the main bar shows the overall progress.
-                        if !sources_list.is_visible() {
-                            match fraction {
-                                Some(f) => {
-                                    bar.set_pulse_step(0.0);
-                                    bar.set_fraction(f.clamp(0.0, 1.0));
+                    let mark = log_buf.create_mark(None, &log_buf.end_iter(), false);
+                    log_view.scroll_mark_onscreen(&mark);
+                    log_buf.delete_mark(&mark);
+                }
+                let events = batch
+                    .sources
+                    .into_iter()
+                    .map(|(source, state)| Event::Source { source, state })
+                    .chain(batch.status.map(|(text, fraction)| Event::Status { text, fraction }));
+                for ev in events {
+                    match ev {
+                        Event::Log(_) => {}
+                        Event::Status { text, fraction } => {
+                            status.set_text(&text);
+                            // With per-source rows the main bar shows the overall progress.
+                            if !sources_list.is_visible() {
+                                match fraction {
+                                    Some(f) => {
+                                        bar.set_pulse_step(0.0);
+                                        bar.set_fraction(f.clamp(0.0, 1.0));
+                                    }
+                                    None => bar.set_pulse_step(0.08),
                                 }
-                                None => bar.set_pulse_step(0.08),
                             }
                         }
-                    }
-                    Event::Source { source, state } => {
-                        sources_list.set_visible(true);
-                        let mut rows = source_rows.borrow_mut();
-                        if !rows.iter().any(|(s, _)| *s == source) {
-                            let r = SourceRow::new(source);
-                            sources_list.append(&r.row);
-                            rows.push((source, r));
-                        }
-                        if let Some((_, r)) = rows.iter_mut().find(|(s, _)| *s == source) {
-                            r.set(&state);
-                        }
-                        // Overall progress: the mean of the sources that have work.
-                        let active: Vec<f64> = rows.iter().filter_map(|(_, r)| r.progress).collect();
-                        if !active.is_empty() {
-                            bar.set_pulse_step(0.0);
-                            bar.set_fraction(active.iter().sum::<f64>() / active.len() as f64);
+                        Event::Source { source, state } => {
+                            sources_list.set_visible(true);
+                            let mut rows = source_rows.borrow_mut();
+                            if !rows.iter().any(|(s, _)| *s == source) {
+                                let r = SourceRow::new(source);
+                                sources_list.append(&r.row);
+                                rows.push((source, r));
+                            }
+                            if let Some((_, r)) = rows.iter_mut().find(|(s, _)| *s == source) {
+                                r.set(&state);
+                            }
+                            // Overall progress: the mean of the sources that have work.
+                            let active: Vec<f64> = rows.iter().filter_map(|(_, r)| r.progress).collect();
+                            if !active.is_empty() {
+                                bar.set_pulse_step(0.0);
+                                bar.set_fraction(active.iter().sum::<f64>() / active.len() as f64);
+                            }
                         }
                     }
                 }

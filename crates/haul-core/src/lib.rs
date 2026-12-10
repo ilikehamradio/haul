@@ -5,6 +5,7 @@ pub mod alpmdb;
 pub mod appstream;
 pub mod autostart;
 pub mod backend;
+pub mod batch;
 pub mod config;
 pub mod desktop_entry;
 pub mod distro;

@@ -347,13 +347,14 @@ impl qobject::Backend {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let t2 = thread.clone();
-            let sink = move |e: Event| {
-                let _ = match e {
-                    Event::Log(l) => t2.queue(move |mut o| o.as_mut().job_log(QString::from(&l))),
-                    Event::Status { text, fraction } => {
-                        t2.queue(move |mut o| o.as_mut().job_status(QString::from(&text), fraction.unwrap_or(-1.0)))
-                    }
-                    Event::Source { source, state } => {
+            // One queued call per batch (see haul_core::batch): queuing every
+            // line or progress tick on its own froze the window.
+            let deliver = move |b: haul_core::batch::Batch| {
+                let log = (!b.log.is_empty()).then(|| b.log.join("\n"));
+                let sources: Vec<_> = b
+                    .sources
+                    .into_iter()
+                    .map(|(source, state)| {
                         let (state, text, fraction) = match state {
                             SourceState::Waiting(why) => ("waiting", why, -1.0),
                             SourceState::Running { text, fraction } => ("running", text, fraction.unwrap_or(-1.0)),
@@ -361,37 +362,48 @@ impl qobject::Backend {
                             SourceState::Failed(e) => ("failed", e, -1.0),
                             SourceState::Skipped => ("skipped", String::new(), -1.0),
                         };
-                        let source = source.as_str();
-                        t2.queue(move |mut o| {
-                            o.as_mut().job_source(QString::from(source), QString::from(state), QString::from(&text), fraction)
-                        })
+                        (source.as_str(), state, text, fraction)
+                    })
+                    .collect();
+                let status = b.status;
+                let _ = t2.queue(move |mut o| {
+                    if let Some(l) = log {
+                        o.as_mut().job_log(QString::from(&l));
                     }
-                };
+                    for (source, state, text, fraction) in sources {
+                        o.as_mut().job_source(QString::from(source), QString::from(state), QString::from(&text), fraction);
+                    }
+                    if let Some((text, fraction)) = status {
+                        o.as_mut().job_status(QString::from(&text), fraction.unwrap_or(-1.0));
+                    }
+                });
             };
-            let e = engine();
-            let src = Source::parse(&source).unwrap_or(Source::Native);
-            let tx = |action| Transaction { source: src, action, ids: if id.is_empty() { vec![] } else { vec![id.clone()] } };
-            let r = match kind.as_str() {
-                "install" => e.run(&tx(Action::Install), &sink),
-                "remove" => e.run(&tx(Action::Remove), &sink),
-                "update" => e.run(&tx(Action::Update), &sink),
-                "update-all" => e.update_all(&sink),
-                "update-haul" => e.update_haul(&sink),
-                "clean-cache" => e.clean_cache(&sink),
-                "remove-orphans" => e.remove_orphans(&sink),
-                "open" => {
-                    use haul_core::backend::appimage::Duplicate;
-                    let dup = match source.as_str() {
-                        "keep" => Some(Duplicate::Keep),
-                        "replace" => Some(Duplicate::Replace),
-                        _ => None,
-                    };
-                    e.open_file(std::path::Path::new(&id), dup, &sink)
+            let r = haul_core::batch::batched(deliver, |sink| {
+                let e = engine();
+                let src = Source::parse(&source).unwrap_or(Source::Native);
+                let tx = |action| Transaction { source: src, action, ids: if id.is_empty() { vec![] } else { vec![id.clone()] } };
+                match kind.as_str() {
+                    "install" => e.run(&tx(Action::Install), sink),
+                    "remove" => e.run(&tx(Action::Remove), sink),
+                    "update" => e.run(&tx(Action::Update), sink),
+                    "update-all" => e.update_all(sink),
+                    "update-haul" => e.update_haul(sink),
+                    "clean-cache" => e.clean_cache(sink),
+                    "remove-orphans" => e.remove_orphans(sink),
+                    "open" => {
+                        use haul_core::backend::appimage::Duplicate;
+                        let dup = match source.as_str() {
+                            "keep" => Some(Duplicate::Keep),
+                            "replace" => Some(Duplicate::Replace),
+                            _ => None,
+                        };
+                        e.open_file(std::path::Path::new(&id), dup, sink)
+                    }
+                    // Snapshot mode only (renders the progress dialog).
+                    "demo" if std::env::var_os("HAUL_SNAPSHOT").is_some() => haul_core::util::demo_job(sink),
+                    other => Err(anyhow::anyhow!("unknown operation {other}")),
                 }
-                // Snapshot mode only (renders the progress dialog).
-                "demo" if std::env::var_os("HAUL_SNAPSHOT").is_some() => haul_core::util::demo_job(&sink),
-                other => Err(anyhow::anyhow!("unknown operation {other}")),
-            };
+            });
             let (ok, msg) = match r {
                 Ok(()) => (true, String::new()),
                 Err(err) => (false, format!("{err:#}")),

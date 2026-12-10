@@ -6,7 +6,7 @@ pkgdesc="Software manager for Arch/Artix (pacman + AUR), Debian, Fedora and open
 arch=('x86_64' 'aarch64')
 license=('GPL-3.0-or-later')
 depends=('gtk4' 'libadwaita' 'qt6-declarative' 'kirigami' 'polkit' 'pacman' 'fakeroot' 'squashfs-tools' 'dbus')
-makedepends=('cargo' 'qt6-base' 'clang')
+makedepends=('cargo' 'qt6-base' 'clang' 'lld')
 optdepends=(
     'paru: build and update AUR packages'
     'flatpak: Flatpak applications'

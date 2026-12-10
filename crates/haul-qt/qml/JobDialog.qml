@@ -13,25 +13,38 @@ Kirigami.Dialog {
     property bool failed: false
     property string statusText: ""
     property real fraction: -1
-    // Per-source rows for "Update All": [{ source, state, text, fraction }].
-    property var sources: []
+    // Per-source rows for "Update All": { source, phase, text, fraction }.
+    // Updated in place, so rows are not rebuilt on every progress tick.
+    readonly property ListModel sources: ListModel {}
     readonly property var labels: ({ native: "System Packages", aur: "AUR", flatpak: "Flatpak", appimage: "AppImages" })
     // Overall progress across the sources that have work to do.
-    readonly property real overall: {
-        const active = sources.filter(s => s.state !== "skipped")
-        if (active.length === 0) return -1
-        let sum = 0
-        for (const s of active) sum += (s.state === "done" || s.state === "failed") ? 1 : (s.state === "running" ? Math.max(0, s.fraction) : 0)
-        return sum / active.length
-    }
+    property real overall: -1
+    // The log keeps only its tail: a huge text area is slow to lay out.
+    readonly property int logLimit: 200000
 
     function updateSource(source, state, text, fraction) {
-        const next = sources.slice()
-        const i = next.findIndex(s => s.source === source)
-        const entry = { source: source, state: state, text: text, fraction: fraction }
-        if (i < 0) next.push(entry)
-        else next[i] = entry
-        sources = next
+        let i = 0
+        while (i < dlg.sources.count && dlg.sources.get(i).source !== source) i++
+        if (i < dlg.sources.count) dlg.sources.set(i, { phase: state, text: text, fraction: fraction })
+        else dlg.sources.append({ source: source, phase: state, text: text, fraction: fraction })
+        let active = 0, sum = 0
+        for (let j = 0; j < dlg.sources.count; j++) {
+            const s = dlg.sources.get(j)
+            if (s.phase === "skipped") continue
+            active++
+            sum += (s.phase === "done" || s.phase === "failed") ? 1 : (s.phase === "running" ? Math.max(0, s.fraction) : 0)
+        }
+        overall = active === 0 ? -1 : sum / active
+    }
+
+    function appendLog(text) {
+        log.append(text)
+        if (log.length > logLimit) {
+            // Cut at a line break so the first line shown is whole.
+            const cut = log.length - Math.floor(logLimit * 3 / 4)
+            const nl = log.text.indexOf("\n", cut)
+            log.remove(0, nl < 0 ? cut : nl + 1)
+        }
     }
 
     padding: Kirigami.Units.largeSpacing
@@ -51,7 +64,8 @@ Kirigami.Dialog {
         failed = false
         statusText = "Starting…"
         fraction = -1
-        sources = []
+        dlg.sources.clear()
+        overall = -1
         log.text = ""
         detailsButton.checked = false
         open()
@@ -71,20 +85,23 @@ Kirigami.Dialog {
         QQC2.ProgressBar {
             Layout.fillWidth: true
             visible: dlg.running
-            indeterminate: dlg.sources.length > 0 ? dlg.overall < 0 : dlg.fraction < 0
-            value: dlg.sources.length > 0 ? Math.max(0, dlg.overall) : Math.max(0, dlg.fraction)
+            indeterminate: dlg.sources.count > 0 ? dlg.overall < 0 : dlg.fraction < 0
+            value: dlg.sources.count > 0 ? Math.max(0, dlg.overall) : Math.max(0, dlg.fraction)
         }
 
         // One row per source (Update All runs several in parallel).
         ColumnLayout {
-            visible: dlg.sources.length > 0
+            visible: dlg.sources.count > 0
             Layout.fillWidth: true
             spacing: 0
             Repeater {
                 model: dlg.sources
                 ColumnLayout {
                     id: sourceRow
-                    required property var modelData
+                    required property string source
+                    required property string phase
+                    required property string text
+                    required property real fraction
                     required property int index
                     Layout.fillWidth: true
                     spacing: 0
@@ -99,18 +116,18 @@ Kirigami.Dialog {
                             implicitHeight: Kirigami.Units.iconSizes.smallMedium
                             QQC2.BusyIndicator {
                                 anchors.fill: parent
-                                visible: sourceRow.modelData.state === "running"
+                                visible: sourceRow.phase === "running"
                                 running: visible
                                 padding: 0
                             }
                             Kirigami.Icon {
                                 anchors.fill: parent
-                                visible: sourceRow.modelData.state !== "running"
-                                source: ({ waiting: "chronometer", done: "checkmark", failed: "dialog-error", skipped: "media-skip-forward" })[sourceRow.modelData.state] || ""
-                                color: sourceRow.modelData.state === "done" ? Kirigami.Theme.positiveTextColor
-                                     : sourceRow.modelData.state === "failed" ? Kirigami.Theme.negativeTextColor
+                                visible: sourceRow.phase !== "running"
+                                source: ({ waiting: "chronometer", done: "checkmark", failed: "dialog-error", skipped: "media-skip-forward" })[sourceRow.phase] || ""
+                                color: sourceRow.phase === "done" ? Kirigami.Theme.positiveTextColor
+                                     : sourceRow.phase === "failed" ? Kirigami.Theme.negativeTextColor
                                      : Kirigami.Theme.disabledTextColor
-                                isMask: sourceRow.modelData.state !== "failed"
+                                isMask: sourceRow.phase !== "failed"
                             }
                         }
                         ColumnLayout {
@@ -118,7 +135,7 @@ Kirigami.Dialog {
                             spacing: 0
                             QQC2.Label {
                                 Layout.fillWidth: true
-                                text: dlg.labels[sourceRow.modelData.source] || sourceRow.modelData.source
+                                text: dlg.labels[sourceRow.source] || sourceRow.source
                                 font.weight: Font.DemiBold
                             }
                             QQC2.Label {
@@ -126,15 +143,15 @@ Kirigami.Dialog {
                                 opacity: 0.7
                                 elide: Text.ElideRight
                                 font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.88
-                                text: ({ done: "Updated", skipped: "Nothing to update" })[sourceRow.modelData.state]
-                                      || (sourceRow.modelData.text.split("\n")[0])
+                                text: ({ done: "Updated", skipped: "Nothing to update" })[sourceRow.phase]
+                                      || (sourceRow.text.split("\n")[0])
                             }
                         }
                         QQC2.ProgressBar {
-                            visible: sourceRow.modelData.state === "running"
+                            visible: sourceRow.phase === "running"
                             Layout.preferredWidth: Kirigami.Units.gridUnit * 6
-                            indeterminate: sourceRow.modelData.fraction < 0
-                            value: Math.max(0, sourceRow.modelData.fraction)
+                            indeterminate: sourceRow.fraction < 0
+                            value: Math.max(0, sourceRow.fraction)
                         }
                     }
                 }
@@ -166,7 +183,7 @@ Kirigami.Dialog {
 
     Connections {
         target: applicationWindow().backend
-        function onJobLog(line) { log.append(line) }
+        function onJobLog(text) { dlg.appendLog(text) }
         function onJobStatus(text, fraction) { dlg.statusText = text; dlg.fraction = fraction }
         function onJobSource(source, state, text, fraction) { dlg.updateSource(source, state, text, fraction) }
         function onJobFinished(ok, message) {
@@ -178,7 +195,7 @@ Kirigami.Dialog {
                 if (dlg.after) dlg.after()
             } else {
                 dlg.failed = true
-                log.append("\n" + message)
+                dlg.appendLog("\n" + message)
                 detailsButton.checked = true
             }
         }
