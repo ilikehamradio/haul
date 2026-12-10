@@ -205,8 +205,15 @@ fn copy_helper_out(src: &std::path::Path) -> Option<PathBuf> {
     Some(dst)
 }
 
-/// Run `pkexec haul-helper <args>` and stream its output.
+/// Run `haul-helper <args>` as root and stream its output: through the
+/// operation's root session when inside a [`privileged_scope`], otherwise
+/// through its own pkexec call.
 pub fn privileged(args: &[&str], sink: Sink) -> Result<()> {
+    // Refreshing needs no password on its own; never prompt just for it.
+    let start = args.first() != Some(&"refresh");
+    if let Some(session) = session(start, sink)? {
+        return session.run(args, sink);
+    }
     if !has("pkexec") {
         bail!("pkexec (polkit) is required to make system changes");
     }
@@ -217,6 +224,214 @@ pub fn privileged(args: &[&str], sink: Sink) -> Result<()> {
     let mut cmd = Command::new("pkexec");
     cmd.arg(helper).args(args);
     stream(cmd, sink)
+}
+
+/// The value for `$HAUL_SESSION` that lets paru (through haul-sudo) use the
+/// operation's root session, starting it if needed. None outside a
+/// [`privileged_scope`] or when no session could be started.
+pub fn session_env(sink: Sink) -> Result<Option<String>> {
+    Ok(session(true, sink)?.map(|s| s.address.clone()))
+}
+
+/// While a scope is alive, the first privileged command asks for the
+/// password once and starts a root session (`pkexec haul-helper session`)
+/// that runs every later privileged command, including paru's pacman
+/// calls, without asking again. The session ends with the last scope.
+#[must_use]
+pub fn privileged_scope() -> PrivilegedScope {
+    lock_shared().scopes += 1;
+    PrivilegedScope(())
+}
+
+pub struct PrivilegedScope(());
+
+impl Drop for PrivilegedScope {
+    fn drop(&mut self) {
+        let ended = {
+            let mut sh = lock_shared();
+            sh.scopes -= 1;
+            if sh.scopes == 0 {
+                sh.unsupported = false;
+                sh.session.take()
+            } else {
+                None
+            }
+        };
+        // Dropped outside the lock: waits for the session to exit.
+        drop(ended);
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    scopes: usize,
+    session: Option<std::sync::Arc<Session>>,
+    /// The helper could not start a session (e.g. an older installed
+    /// helper); use plain pkexec calls for the rest of this scope.
+    unsupported: bool,
+}
+
+static SHARED: std::sync::Mutex<Shared> =
+    std::sync::Mutex::new(Shared { scopes: 0, session: None, unsupported: false });
+
+fn lock_shared() -> std::sync::MutexGuard<'static, Shared> {
+    SHARED.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The running session, started on demand when `start` and inside a scope.
+/// Holding the lock while starting makes concurrent callers wait for the
+/// one password prompt instead of each asking.
+fn session(start: bool, sink: Sink) -> Result<Option<std::sync::Arc<Session>>> {
+    let mut sh = lock_shared();
+    if let Some(s) = &sh.session {
+        return Ok(Some(s.clone()));
+    }
+    if !start || sh.scopes == 0 || sh.unsupported || !has("pkexec") {
+        return Ok(None);
+    }
+    match Session::start() {
+        Ok(s) => {
+            let s = std::sync::Arc::new(s);
+            sh.session = Some(s.clone());
+            Ok(Some(s))
+        }
+        Err(SessionError::Denied) => bail!("Authorization was cancelled or denied"),
+        Err(SessionError::Other(e)) => {
+            sink(Event::Log(format!("Could not start a privileged session ({e}); asking per command")));
+            sh.unsupported = true;
+            Ok(None)
+        }
+    }
+}
+
+enum SessionError {
+    Denied,
+    Other(String),
+}
+
+/// A running `pkexec haul-helper session`. It exits when its stdin closes.
+struct Session {
+    child: std::sync::Mutex<std::process::Child>,
+    stdin: std::sync::Mutex<Option<std::process::ChildStdin>>,
+    /// `<token>@<socket path>`, as printed by the session.
+    address: String,
+}
+
+impl Session {
+    fn start() -> std::result::Result<Session, SessionError> {
+        use std::io::BufRead;
+        let helper = helper_path();
+        if !helper.is_file() {
+            return Err(SessionError::Other(format!("helper not found at {}", helper.display())));
+        }
+        let mut child = Command::new("pkexec")
+            .arg(&helper)
+            .arg("session")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| SessionError::Other(format!("cannot run pkexec: {e}")))?;
+        let stdin = child.stdin.take();
+        let mut line = String::new();
+        if let Some(out) = child.stdout.take() {
+            let _ = std::io::BufReader::new(out).read_line(&mut line);
+        }
+        match line.trim().strip_prefix("ready ") {
+            Some(addr) if addr.contains('@') => Ok(Session {
+                child: std::sync::Mutex::new(child),
+                stdin: std::sync::Mutex::new(stdin),
+                address: addr.to_string(),
+            }),
+            _ => {
+                drop(stdin);
+                let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+                // pkexec: 126 = auth dialog dismissed, 127 = not authorized.
+                if code == 126 || code == 127 {
+                    Err(SessionError::Denied)
+                } else {
+                    Err(SessionError::Other(format!("exit code {code}")))
+                }
+            }
+        }
+    }
+
+    /// Run one helper command in the session, streaming its output.
+    fn run(&self, args: &[&str], sink: Sink) -> Result<()> {
+        use std::io::Write;
+        sink(Event::Log(format!("$ haul-helper {}", args.join(" "))));
+        if args.is_empty() || args.iter().any(|a| a.contains('\n')) {
+            bail!("invalid privileged command");
+        }
+        let (token, path) = self.address.split_once('@').context("bad session address")?;
+        let mut conn = std::os::unix::net::UnixStream::connect(path).context("connecting to the privileged session")?;
+        let mut req = format!("{token}\n{}\n", args.len());
+        for a in args {
+            req.push_str(a);
+            req.push('\n');
+        }
+        conn.write_all(req.as_bytes()).context("sending to the privileged session")?;
+
+        let mut frames = Frames { conn, pending: Vec::new(), pos: 0, exit: None };
+        let mut tail: VecDeque<String> = VecDeque::with_capacity(20);
+        split_lines(&mut frames, |line| {
+            if tail.len() == 20 {
+                tail.pop_front();
+            }
+            tail.push_back(line.clone());
+            sink(Event::Log(line));
+        });
+        match frames.exit {
+            Some(0) => Ok(()),
+            Some(code) => {
+                let tail: Vec<String> = tail.into_iter().collect();
+                bail!("Command failed (exit code {code}).\n{}", tail.join("\n"))
+            }
+            None => bail!("The privileged session ended unexpectedly"),
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        drop(self.stdin.lock().unwrap_or_else(|p| p.into_inner()).take());
+        let _ = self.child.lock().unwrap_or_else(|p| p.into_inner()).wait();
+    }
+}
+
+/// Reads the output frames of a session response; records the exit code.
+struct Frames {
+    conn: std::os::unix::net::UnixStream,
+    pending: Vec<u8>,
+    pos: usize,
+    exit: Option<i32>,
+}
+
+impl Read for Frames {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.pos == self.pending.len() {
+            if self.exit.is_some() {
+                return Ok(0);
+            }
+            let mut head = [0u8; 5];
+            self.conn.read_exact(&mut head)?;
+            let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
+            let mut data = vec![0u8; len];
+            self.conn.read_exact(&mut data)?;
+            match head[0] {
+                b'o' => {
+                    self.pending = data;
+                    self.pos = 0;
+                }
+                b'x' if len == 4 => self.exit = Some(i32::from_be_bytes([data[0], data[1], data[2], data[3]])),
+                _ => return Err(std::io::Error::other("bad frame from the privileged session")),
+            }
+        }
+        let n = buf.len().min(self.pending.len() - self.pos);
+        buf[..n].copy_from_slice(&self.pending[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
 }
 
 #[cfg(test)]

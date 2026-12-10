@@ -127,12 +127,18 @@ impl Aur {
         p
     }
 
-    fn paru(&self) -> Result<Command> {
+    /// paru, set up to elevate through Haul. Inside an operation the shim
+    /// uses the operation's root session, so the many pacman calls paru
+    /// makes share the one password prompt.
+    fn paru(&self, sink: Sink) -> Result<Command> {
         if !Self::paru_available() {
             bail!("paru is not installed. Install it to build packages from the AUR.");
         }
         let mut cmd = Command::new("paru");
         let sudo = if self.cfg.aur.sudo_program == "pkexec" && Path::new(SUDO_SHIM).exists() {
+            if let Some(session) = exec::session_env(sink)? {
+                cmd.env("HAUL_SESSION", session);
+            }
             SUDO_SHIM
         } else {
             self.cfg.aur.sudo_program.as_str()
@@ -276,7 +282,7 @@ impl Backend for Aur {
 
     fn install(&self, ids: &[String], sink: Sink) -> Result<()> {
         check_names(ids)?;
-        let mut cmd = self.paru()?;
+        let mut cmd = self.paru(sink)?;
         cmd.args(["-S", "--aur", "--needed"]).args(ids);
         exec::stream(cmd, sink)
     }
@@ -288,7 +294,7 @@ impl Backend for Aur {
 
     fn update(&self, ids: &[String], sink: Sink) -> Result<()> {
         check_names(ids)?;
-        let mut cmd = self.paru()?;
+        let mut cmd = self.paru(sink)?;
         if ids.is_empty() {
             cmd.arg("-Sua");
             if self.cfg.updates.check_aur_devel {

@@ -14,11 +14,17 @@
 //!   clean-cache <backend> [<keep>]
 //!   remove-orphans <backend>
 //!   pacman-exec <pacman args>...      (used by paru through haul-sudo)
+//!   session                           (serve the verbs above for one
+//!                                      operation, see session.rs)
+//!   session-client <verb> [...]       (unprivileged: send a request to
+//!                                      the session in $HAUL_SESSION)
+
+mod session;
 
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
 
-fn die(msg: &str) -> ExitCode {
+pub(crate) fn die(msg: &str) -> ExitCode {
     eprintln!("haul-helper: {msg}");
     ExitCode::from(2)
 }
@@ -101,10 +107,16 @@ fn pacman_exec(args: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("session-client") {
+        return session::client(&args[1..]);
+    }
     if !is_root() {
         return die("must be run through pkexec");
     }
     let verb = args.first().map(String::as_str).unwrap_or("");
+    if verb == "session" {
+        return session::serve();
+    }
     if verb == "pacman-exec" {
         return pacman_exec(&args[1..]);
     }

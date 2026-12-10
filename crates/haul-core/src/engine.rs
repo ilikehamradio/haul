@@ -801,6 +801,8 @@ impl Engine {
     /// the transaction finished.
     pub fn run(&self, tx: &Transaction, sink: Sink) -> Result<()> {
         let (_lock, _) = Self::lock_waiting(sink);
+        // Ask for the password at most once for the whole transaction.
+        let _root = exec::privileged_scope();
         self.run_unlocked(tx, sink)
     }
 
@@ -907,6 +909,8 @@ impl Engine {
     pub fn update_all(&self, sink: Sink) -> Result<()> {
         // One lock for the whole operation; the lanes run unlocked under it.
         let (_lock, _) = Self::lock_waiting(sink);
+        // Every source shares one root session: one password prompt in all.
+        let _root = exec::privileged_scope();
         let st = Status::load();
         let wanted = |src: Source| self.backend(src).is_some() && !(st.checked_at > 0 && st.actionable(src) == 0);
         let lanes: [&[Source]; 3] = [&[Source::Native, Source::Aur], &[Source::Flatpak], &[Source::AppImage]];
