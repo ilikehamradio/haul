@@ -12,7 +12,7 @@ use crate::exec;
 use crate::gearlever::{self, Ini, app_key};
 use crate::http;
 use crate::model::{Event, Icon, Package, Sink, Source, Update};
-use crate::util::now_secs;
+use crate::util::{TempDir, now_secs};
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use serde::Deserialize;
@@ -393,23 +393,6 @@ struct Extracted {
     icon: Option<(PathBuf, String)>,
 }
 
-struct TempDir(PathBuf);
-impl TempDir {
-    fn new(prefix: &str) -> Result<TempDir> {
-        let base = crate::config::cache_dir().join("tmp");
-        std::fs::create_dir_all(&base)?;
-        let p = base.join(format!("{prefix}-{}-{}", std::process::id(), now_secs()));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p)?;
-        Ok(TempDir(p))
-    }
-}
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// Files Gear Lever looks at: every PNG, SVG and desktop file, and the
 /// top-level `.DirIcon` (its 7-Zip patterns).
 const SEVEN_ZIP_PATTERNS: &[&str] =
@@ -616,11 +599,11 @@ fn find_icon(root: &Path, icon: &str) -> Option<(PathBuf, String)> {
 /// integrate such files with a placeholder name and icon.
 fn extract_meta(path: &Path, info: &ElfInfo, allow_self_extract: bool) -> Result<Extracted> {
     let tmp = TempDir::new("appimage")?;
-    let root = tmp.0.join("squashfs-root");
+    let root = tmp.path().join("squashfs-root");
     let ok = extract_dwarfs(path, &root)
-        || extract_7z(path, &tmp.0, &root)
+        || extract_7z(path, tmp.path(), &root)
         || extract_unsquashfs(path, info, &root)
-        || (allow_self_extract && extract_by_running(path, &tmp.0, &root));
+        || (allow_self_extract && extract_by_running(path, tmp.path(), &root));
     if !ok {
         bail!(
             "Haul could not read this AppImage. Install 7-Zip (7zip or p7zip) or squashfs-tools (unsquashfs){}",
@@ -1210,7 +1193,7 @@ impl AppImage {
         if source != dest {
             sink(Event::Log(format!("{} {} -> {}", if moving { "Moving" } else { "Copying" }, source.display(), dest.display())));
             if let Mode::Update(_) = mode {
-                std::fs::rename(source, &dest)?;
+                move_into_place(source, &dest)?;
             } else {
                 let _ = std::fs::remove_file(&dest);
                 if std::fs::hard_link(source, &dest).is_err() {
@@ -1319,6 +1302,24 @@ impl AppImage {
         }
         ini.save()
     }
+}
+
+/// Move a file over `dest` atomically. Downloads are made in the system
+/// temp dir, which is often another filesystem (tmpfs): then copy it next
+/// to `dest` first and rename that.
+fn move_into_place(source: &Path, dest: &Path) -> Result<()> {
+    if std::fs::rename(source, dest).is_ok() {
+        return Ok(());
+    }
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let staged = dest.with_file_name(format!(".{name}.haul-new"));
+    let r = std::fs::copy(source, &staged).and_then(|_| std::fs::rename(&staged, dest));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    r.with_context(|| format!("replacing {}", dest.display()))?;
+    let _ = std::fs::remove_file(source);
+    Ok(())
 }
 
 fn refresh_desktop_db() {
@@ -1448,17 +1449,16 @@ impl Backend for AppImage {
                 continue;
             };
             sink(Event::Status { text: format!("Downloading {}", e.name), fraction: Some(0.0) });
-            let tmp = e.path.with_file_name(format!(".{}.haul-download", e.id));
+            let dir = TempDir::new("download")?;
+            let tmp = dir.path().join(format!("{}.AppImage", e.id));
             let name = e.name.clone();
             let r = http::download(&rv.download_url, &tmp, |done, total| {
                 if let Some(t) = total {
                     sink(Event::Status { text: format!("Downloading {name}"), fraction: Some(done as f64 / t as f64) });
                 }
             });
-            if let Err(err) = r.and_then(|_| self.replace_in_place(&e, &tmp, sink)) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(err);
-            }
+            // The temp dir (and a failed download in it) goes when `dir` drops.
+            r.and_then(|_| self.replace_in_place(&e, &tmp, sink))?;
         }
         Ok(())
     }
@@ -1492,8 +1492,9 @@ mod tests {
         let (Ok(id), Ok(file)) = (std::env::var("HAUL_TEST_UPDATE_ID"), std::env::var("HAUL_TEST_UPDATE_FILE")) else { return };
         let a = AppImage::new(&Config::default());
         let e = AppImage::find(&id).unwrap();
-        // Downloads land next to the old file.
-        let tmp = e.path.with_file_name(format!(".{id}.haul-download"));
+        // Downloads land in the system temp dir, as in an update.
+        let dir = TempDir::new("download").unwrap();
+        let tmp = dir.path().join(format!("{id}.AppImage"));
         std::fs::copy(&file, &tmp).unwrap();
         a.replace_in_place(&e, &tmp, &|_| {}).unwrap();
     }

@@ -1,9 +1,11 @@
 // Qt start-up. QApplication (not QGuiApplication) is required by the
 // org.kde.desktop Qt Quick style, which makes Kirigami look native.
+#include <cstdio>
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QIcon>
+#include <QLibraryInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QStandardPaths>
@@ -13,6 +15,34 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
+
+// Can this system run the Qt interface? The launcher (haul) asks before
+// choosing it: one package ships both interfaces, and where KDE Frameworks 6
+// is missing (e.g. Ubuntu 24.04) it uses GTK instead. Getting here at all
+// means the Qt libraries loaded; this checks the QML modules Haul imports.
+extern "C" int haul_qt_probe()
+{
+    QStringList dirs { QLibraryInfo::path(QLibraryInfo::QmlImportsPath) };
+    for (const char *var : { "QML_IMPORT_PATH", "QML2_IMPORT_PATH" }) {
+        dirs += qEnvironmentVariable(var).split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    }
+    const char *modules[] = { "org/kde/kirigami", "QtQuick/Controls", "QtQuick/Layouts", "QtQuick/Dialogs" };
+    int missing = 0;
+    for (const char *m : modules) {
+        bool found = false;
+        for (const QString &d : dirs) {
+            if (QFileInfo::exists(d + QLatin1Char('/') + QLatin1String(m) + QStringLiteral("/qmldir"))) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            fprintf(stderr, "haul-qt: QML module %s not found\n", m);
+            missing++;
+        }
+    }
+    return missing == 0 ? 0 : 1;
+}
 
 extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char *open, const char *dev_icons)
 {
@@ -47,9 +77,7 @@ extern "C" int haul_qt_main(int argc, char **argv, const char *page, const char 
     }
 
     if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
-        const bool kdeStyle = QFileInfo::exists(QStringLiteral("/usr/lib/qt6/qml/org/kde/desktop"))
-            || QFileInfo::exists(QStringLiteral("/usr/lib64/qt6/qml/org/kde/desktop"))
-            || QFileInfo::exists(QStringLiteral("/usr/lib/x86_64-linux-gnu/qt6/qml/org/kde/desktop"));
+        const bool kdeStyle = QFileInfo::exists(QLibraryInfo::path(QLibraryInfo::QmlImportsPath) + QStringLiteral("/org/kde/desktop"));
         QQuickStyle::setStyle(kdeStyle ? QStringLiteral("org.kde.desktop") : QStringLiteral("Fusion"));
     }
 

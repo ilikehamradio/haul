@@ -58,6 +58,7 @@ fn show_page(ui: &Rc<Ui>, page: Option<&str>) {
 
 fn build_ui(gapp: &adw::Application) -> Rc<Ui> {
     let engine = Arc::new(Engine::new(Config::load()));
+    haul_core::autostart::ensure_tray(&engine.config());
     settings::apply_color_scheme(engine.config().general.color_scheme);
 
     let provider = gtk::CssProvider::new();

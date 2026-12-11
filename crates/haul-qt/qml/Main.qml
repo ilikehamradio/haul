@@ -209,7 +209,22 @@ Kirigami.ApplicationWindow {
     Component { id: updatesPage; UpdatesPage {} }
     Component { id: settingsPage; SettingsPage {} }
 
-    JobDialog { id: job }
+    // A fresh dialog for every job: a job started from the previous one's
+    // "after" callback would reopen it mid close-transition, which leaves
+    // its footer (the Close button) where the old, taller layout had it.
+    Component { id: jobDialog; JobDialog {} }
+    QtObject {
+        id: job
+        function start(title, kind, source, id, after) {
+            if (root.backend.busy) {
+                root.showPassiveNotification("Another operation is still running")
+                return
+            }
+            const d = jobDialog.createObject(root)
+            d.closed.connect(() => d.destroy())
+            d.start(title, kind, source, id, after)
+        }
+    }
 
     Connections {
         target: root.backend

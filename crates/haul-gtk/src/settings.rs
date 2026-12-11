@@ -391,7 +391,7 @@ pub fn show(app: &Rc<App>) {
             Ok(()) => {
                 if autostart {
                     // Start the tray now; it refuses to run twice.
-                    let _ = std::process::Command::new(haul_core::autostart::tray_command().trim_matches('"')).spawn();
+                    haul_core::autostart::start_tray();
                 }
             }
             Err(e) => app2.show_error("Could not save settings", &format!("{e:#}")),

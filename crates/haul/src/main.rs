@@ -60,6 +60,21 @@ fn frontend_path(name: &str) -> Option<PathBuf> {
     haul_core::exec::which(name)
 }
 
+/// The Qt interface can start here: its libraries load (all symbols bound
+/// up front, so a too-old Qt fails now rather than mid-run) and the QML
+/// modules it imports are installed. The .deb ships it everywhere, but
+/// e.g. Ubuntu 24.04 has no KDE Frameworks 6: GTK is used there.
+fn qt_usable(p: &std::path::Path) -> bool {
+    Command::new(p)
+        .arg("--probe")
+        .env("LD_BIND_NOW", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn launch_gui(args: &[String]) -> anyhow::Result<()> {
     let mut toolkit = Config::load().general.toolkit;
     let mut pass: Vec<String> = Vec::new();
@@ -88,7 +103,9 @@ fn launch_gui(args: &[String]) -> anyhow::Result<()> {
         _ => ["haul-gtk", "haul-qt"],
     };
     for name in order {
-        if let Some(p) = frontend_path(name) {
+        if let Some(p) = frontend_path(name)
+            && (name != "haul-qt" || qt_usable(&p))
+        {
             let err = Command::new(p).args(&pass).exec();
             anyhow::bail!("failed to start {name}: {err}");
         }

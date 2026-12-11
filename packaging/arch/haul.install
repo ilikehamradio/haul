@@ -1,0 +1,13 @@
+# The autostart entry only applies from the next login: start the tray in
+# running desktop sessions now, and restart it after an upgrade.
+post_install() {
+    /usr/lib/haul/haul-start-tray --restart || true
+}
+
+post_upgrade() {
+    post_install
+}
+
+pre_remove() {
+    /usr/lib/haul/haul-start-tray --stop || true
+}

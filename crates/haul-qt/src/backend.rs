@@ -461,7 +461,7 @@ impl qobject::Backend {
                 let autostart = c.tray.autostart;
                 engine().set_config(c)?;
                 if autostart {
-                    let _ = std::process::Command::new(haul_core::autostart::tray_command().trim_matches('"')).spawn();
+                    haul_core::autostart::start_tray();
                 }
                 Ok(())
             });

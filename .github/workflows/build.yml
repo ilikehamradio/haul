@@ -15,8 +15,8 @@ env:
   BASE_VERSION: "0.1.0"
 
 jobs:
-  # GTK interface, tray, CLI, helper -> .deb + AppImage (Ubuntu 24.04 base so
-  # the results run on Ubuntu 24.04 / Mint 22 and newer).
+  # GTK interface, tray, CLI, helper -> AppImage, and the binaries for the
+  # .deb (Ubuntu 24.04 base so they run on Ubuntu 24.04 / Mint 22 and newer).
   ubuntu:
     runs-on: ubuntu-24.04
     steps:
@@ -36,14 +36,17 @@ jobs:
         run: cargo test --release -p haul-core
       - name: Build
         run: cargo build --release --locked -p haul -p haul-gtk -p haul-tray -p haul-helper
-      - name: Build .deb
-        run: packaging/deb/build-deb.sh haul "$PKG_VERSION" dist
       - name: Build AppImage
         run: packaging/appimage/build-appimage.sh "$PKG_VERSION" dist
+      # Packed into the single .deb by the deb job, with haul-qt.
       - uses: actions/upload-artifact@v4
         with:
-          name: haul-deb
-          path: dist/*.deb
+          name: bin-gtk
+          path: |
+            target/release/haul
+            target/release/haul-gtk
+            target/release/haul-tray
+            target/release/haul-helper
       - uses: actions/upload-artifact@v4
         with:
           name: haul-appimage
@@ -52,7 +55,8 @@ jobs:
             dist/*.zsync
 
   # Qt/Kirigami interface needs KDE Frameworks 6 -> built on Debian 13.
-  deb-qt:
+  # Where it cannot run, the haul launcher uses the GTK interface.
+  qt-debian:
     runs-on: ubuntu-24.04
     container: debian:trixie
     steps:
@@ -73,11 +77,32 @@ jobs:
         env:
           QMAKE: /usr/lib/qt6/bin/qmake
         run: cargo build --release --locked -p haul-qt
-      - name: Build .deb
-        run: packaging/deb/build-deb.sh haul-qt "$PKG_VERSION" dist
       - uses: actions/upload-artifact@v4
         with:
-          name: haul-qt-deb
+          name: bin-qt
+          path: target/release/haul-qt
+
+  # One .deb with both interfaces, from the two builds above.
+  deb:
+    needs: [ubuntu, qt-debian]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: target/release
+          merge-multiple: true
+      - name: Version
+        run: echo "PKG_VERSION=${BASE_VERSION}+git${GITHUB_RUN_NUMBER}.${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Build .deb
+        run: |
+          test -f target/release/haul-qt
+          packaging/deb/build-deb.sh "$PKG_VERSION" dist
+          dpkg-deb -c dist/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haul-deb
           path: dist/*.deb
 
   # Everything (GTK + Qt) in one rpm, built on Fedora.
@@ -142,7 +167,7 @@ jobs:
   # point here, so they always find the newest build.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    needs: [ubuntu, deb-qt, rpm, arch]
+    needs: [deb, ubuntu, rpm, arch]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -158,14 +183,13 @@ jobs:
         run: |
           ls -la artifacts
           gh release delete continuous --cleanup-tag --yes || true
-          gh release create continuous artifacts/* \
+          gh release create continuous artifacts/*.deb artifacts/*.rpm artifacts/*.pkg.tar.zst artifacts/*.AppImage artifacts/*.zsync \
             --latest \
             --target "$GITHUB_SHA" \
             --title "Continuous build" \
             --notes "Automatic build of ${GITHUB_SHA::7} from master.
 
-          - **haul_*.deb**: Ubuntu 24.04+, Linux Mint 22+, Debian 13+ (GTK interface, tray, CLI)
-          - **haul-qt_*.deb**: optional Qt/Kirigami interface (Debian 13+, Ubuntu 25.04+)
+          - **haul_*.deb**: Ubuntu 24.04+, Linux Mint 22+, Debian 13+ (GTK and Qt interfaces, tray, CLI; Qt needs KDE Frameworks 6)
           - **haul-*.rpm**: Fedora (GTK and Qt interfaces)
           - **haul-*.pkg.tar.zst**: Arch Linux / Artix (GTK and Qt interfaces; install with pacman -U)
           - **Haul-x86_64.AppImage**: most distributions; updates through zsync (AppImageUpdate / Gear Lever)"

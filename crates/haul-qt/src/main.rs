@@ -12,11 +12,16 @@ unsafe extern "C" {
         open: *const c_char,
         dev_icons: *const c_char,
     ) -> c_int;
+    fn haul_qt_probe() -> c_int;
 }
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--probe") {
+        // SAFETY: no arguments; only reads Qt's install paths.
+        std::process::exit(unsafe { haul_qt_probe() });
+    }
     let page = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
     // A file to open (AppImage, .deb, .rpm), made absolute for a running instance.
     let open = args
@@ -26,6 +31,8 @@ fn main() {
         .and_then(|f| std::path::absolute(f).ok())
         .map(|p| p.display().to_string())
         .unwrap_or_default();
+
+    haul_core::autostart::ensure_tray(&haul_core::Config::load());
 
     // Development builds: point Qt at the repository's icons.
     let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/icons");

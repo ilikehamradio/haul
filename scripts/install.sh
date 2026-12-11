@@ -168,6 +168,7 @@ manifest() {
     printf '755\t%s\t%s\n' "$T/haul-helper" "$DESTDIR/usr/lib/haul/haul-helper"
     printf '755\t%s\t%s\n' data/haul-sudo "$DESTDIR/usr/lib/haul/haul-sudo"
     printf '755\t%s\t%s\n' data/haul-self-install "$DESTDIR/usr/lib/haul/haul-self-install"
+    printf '755\t%s\t%s\n' data/haul-start-tray "$DESTDIR/usr/lib/haul/haul-start-tray"
     printf '644\t%s\t%s\n' data/polkit/org.haul.policy "$DESTDIR/usr/share/polkit-1/actions/org.haul.policy"
     printf '644\t%s\t%s\n' "$desktop_entry" "$DESTDIR$PREFIX/share/applications/org.haul.Haul.desktop"
     printf '644\t%s\t%s\n' data/haul-tray.desktop "$DESTDIR/etc/xdg/autostart/haul-tray.desktop"
@@ -201,7 +202,7 @@ session_env() {
                 budgie-panel wf-panel kwin_wayland kwin_x11 ksmserver gnome-session-binary \
                 xfce4-session cinnamon-session mate-session lxqt-session haul-gtk haul-qt; do
         for pid in $(pgrep -u "$user_uid" -x "$name" 2>/dev/null); do
-            e=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null \
+            e=$(tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" \
                 | grep -E '^(DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|DISPLAY|WAYLAND_DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XAUTHORITY)=') || continue
             if printf '%s\n' "$e" | grep -q '^DBUS_SESSION_BUS_ADDRESS='; then
                 printf '%s\n' "$e"
@@ -252,7 +253,7 @@ tray_on_wrong_bus() {
     want=$(printf '%s\n' "$session" | grep '^DBUS_SESSION_BUS_ADDRESS=' || true)
     [ -n "$want" ] || return 1
     for pid in $(pgrep -u "$user_uid" -x haul-tray 2>/dev/null); do
-        have=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep '^DBUS_SESSION_BUS_ADDRESS=' || true)
+        have=$(tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" | grep '^DBUS_SESSION_BUS_ADDRESS=' || true)
         [ "$have" != "$want" ] && return 0
     done
     return 1

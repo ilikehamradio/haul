@@ -79,10 +79,37 @@ pub fn can_install() -> bool {
     checkout().is_some() && Path::new(SELF_INSTALL).is_file()
 }
 
-/// Update Haul from its source checkout: pull and build as the user
-/// (`install.sh --no-install`), then install as root through pkexec. The
-/// running app is left open (it restarts itself, see [`relaunch_after_exit`]);
-/// the tray is restarted by install.sh.
+/// Where the checkout pulls from: (remote URL, branch). Falls back to
+/// GitHub's master when the checkout tracks no remote branch.
+fn upstream(dir: &Path) -> (String, String) {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    // "origin/master" -> ("origin", "master").
+    git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        .and_then(|u| {
+            let (remote, branch) = u.split_once('/')?;
+            Some((git(&["remote", "get-url", remote])?, branch.to_string()))
+        })
+        .unwrap_or_else(|| (format!("https://github.com/{REPO}.git"), "master".into()))
+}
+
+/// Update Haul: clone what the source checkout tracks into a private
+/// directory in the system temp dir, build it there as the user, then
+/// install that build as root through pkexec. The checkout itself is not
+/// touched, so uncommitted work or local commits in it never get in the
+/// way. The running app is left open (it restarts itself, see
+/// [`relaunch_after_exit`]); the tray is restarted by install.sh.
 pub fn install(sink: Sink) -> Result<()> {
     let Some(dir) = checkout() else { bail!("this Haul was not built from a source checkout") };
     if !Path::new(SELF_INSTALL).is_file() {
@@ -91,11 +118,23 @@ pub fn install(sink: Sink) -> Result<()> {
     if !exec::has("pkexec") {
         bail!("pkexec (polkit) is required to update Haul");
     }
-    let script = dir.join("scripts/install.sh");
+    if !exec::has("git") {
+        bail!("git is required to update Haul");
+    }
 
-    sink(Event::Status { text: "Downloading and building the new Haul".into(), fraction: None });
+    let tmp = crate::util::TempDir::new("update").context("creating a temporary directory")?;
+    let src = tmp.path().join("haul");
+    let (url, branch) = upstream(dir);
+    sink(Event::Status { text: "Downloading the new Haul".into(), fraction: None });
+    let mut clone = Command::new("git");
+    clone.args(["clone", "--quiet", "--depth", "1", "--branch", &branch, &url]).arg(&src);
+    exec::stream(clone, sink).context("downloading the new Haul")?;
+
+    sink(Event::Status { text: "Building the new Haul".into(), fraction: None });
     let mut build = Command::new("sh");
-    build.arg(&script).args(["--no-install", "--strict"]);
+    build.arg(src.join("scripts/install.sh")).args(["--no-pull", "--no-install"]);
+    // The new build keeps pointing at the checkout, not at this temp dir.
+    build.env("HAUL_SOURCE_DIR", dir);
     // Started from the desktop menu, PATH may not include rustup's cargo.
     if let Some(home) = dirs::home_dir() {
         let path = std::env::var("PATH").unwrap_or_default();
@@ -105,7 +144,7 @@ pub fn install(sink: Sink) -> Result<()> {
 
     sink(Event::Status { text: "Installing the new Haul".into(), fraction: None });
     let mut inst = Command::new("pkexec");
-    inst.arg(SELF_INSTALL).arg(dir);
+    inst.arg(SELF_INSTALL).arg(&src);
     exec::stream(inst, sink).context("installing the new Haul")?;
     Ok(())
 }
@@ -142,7 +181,7 @@ fn how_to_update() -> String {
         return "Update the Haul AppImage with Gear Lever or AppImageUpdate.".into();
     }
     match checkout() {
-        Some(dir) if can_install() => format!("Pulls, builds and installs from {}.", dir.display()),
+        Some(_) if can_install() => "Downloads, builds and installs the latest source in a temporary folder.".into(),
         // Built before Haul could update itself: the first time by hand.
         Some(dir) => format!("Run {}/scripts/install.sh once; after that Haul updates itself.", dir.display()),
         None => "Download the new package from the release page.".into(),

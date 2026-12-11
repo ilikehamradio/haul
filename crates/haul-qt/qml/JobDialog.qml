@@ -183,6 +183,8 @@ Kirigami.Dialog {
 
     Connections {
         target: applicationWindow().backend
+        // Only for this dialog's own job (the next job gets a new dialog).
+        enabled: dlg.running
         function onJobLog(text) { dlg.appendLog(text) }
         function onJobStatus(text, fraction) { dlg.statusText = text; dlg.fraction = fraction }
         function onJobSource(source, state, text, fraction) { dlg.updateSource(source, state, text, fraction) }

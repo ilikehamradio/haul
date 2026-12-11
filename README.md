@@ -16,8 +16,7 @@ Every commit is built by GitHub Actions; packages are attached to each workflow 
 
 | File | For |
 |---|---|
-| `haul_*.deb` | Ubuntu 24.04+, Linux Mint 22+, Debian 13+ (GTK interface, tray, CLI) |
-| `haul-qt_*.deb` | Optional Qt/Kirigami interface (Debian 13+, Ubuntu 25.04+: needs KDE Frameworks 6) |
+| `haul_*.deb` | Ubuntu 24.04+, Linux Mint 22+, Debian 13+: GTK and Qt interfaces, tray, CLI. Qt is used on Qt desktops where KDE Frameworks 6 is installed (Debian 13+, Ubuntu 25.04+), GTK everywhere else |
 | `haul-*.rpm` | Fedora (GTK and Qt interfaces) |
 | `Haul-x86_64.AppImage` | Most distributions; self-updates through the embedded zsync information |
 | `packaging/arch/PKGBUILD` | Arch / Artix / Manjaro: `makepkg -si` |

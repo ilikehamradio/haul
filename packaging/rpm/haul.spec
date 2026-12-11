@@ -27,6 +27,16 @@ cd %{srcroot}
 DESTDIR=%{buildroot} PREFIX=/usr HAUL_OPEN_PACKAGES=rpm sh scripts/install.sh
 install -Dm644 LICENSE %{buildroot}/usr/share/licenses/haul/LICENSE
 
+%post
+# The autostart entry only applies from the next login: start the tray in
+# running desktop sessions now, and restart it after an upgrade.
+/usr/lib/haul/haul-start-tray --restart || :
+
+%preun
+if [ $1 -eq 0 ]; then
+    /usr/lib/haul/haul-start-tray --stop || :
+fi
+
 %files
 /usr/share/licenses/haul/LICENSE
 /usr/bin/haul

@@ -1,0 +1,100 @@
+#!/bin/sh
+# Start the Haul tray for every user logged in to a desktop right now.
+# Run as root by the package scripts (deb postinst, rpm %post, pacman
+# .install): the autostart entry only takes effect at the next login, so
+# without this a fresh install shows no tray until the user logs out.
+#
+#   /usr/lib/haul/haul-start-tray            start where not running
+#   /usr/lib/haul/haul-start-tray --restart  also restart running trays
+#                                            (after an upgrade)
+#   /usr/lib/haul/haul-start-tray --stop     stop all trays (removal)
+#
+# Users who turned autostart off (~/.config/autostart/haul-tray.desktop
+# with Hidden=true) are left alone, unless their tray is running and is
+# being restarted. Never fails: a package install must not break on this.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+mode=start
+case "${1:-}" in
+    --restart) mode=restart ;;
+    --stop) mode=stop ;;
+    "") ;;
+    *) echo "usage: $0 [--restart|--stop]" >&2; exit 2 ;;
+esac
+
+tray=/usr/bin/haul-tray
+
+stop_trays() {
+    # $1: uid, or empty for everyone.
+    if [ -n "$1" ]; then pkill -TERM -u "$1" -x haul-tray 2>/dev/null; else pkill -TERM -x haul-tray 2>/dev/null; fi
+    i=0
+    while [ $i -lt 10 ]; do
+        if [ -n "$1" ]; then pgrep -u "$1" -x haul-tray >/dev/null 2>&1 || return 0
+        else pgrep -x haul-tray >/dev/null 2>&1 || return 0; fi
+        sleep 0.5; i=$((i + 1))
+    done
+    if [ -n "$1" ]; then pkill -KILL -u "$1" -x haul-tray 2>/dev/null; else pkill -KILL -x haul-tray 2>/dev/null; fi
+    return 0
+}
+
+if [ "$mode" = stop ]; then
+    stop_trays ""
+    exit 0
+fi
+[ -x "$tray" ] || exit 0
+
+# Processes that only run inside a graphical session. Their environment
+# holds the session bus the panel listens on (not always
+# /run/user/UID/bus: without systemd the desktop often runs its own bus).
+session_procs="plasmashell gnome-shell cinnamon xfce4-panel mate-panel lxqt-panel budgie-panel
+wf-panel kwin_wayland kwin_x11 ksmserver xfce4-session cinnamon-session mate-session lxqt-session
+haul-gtk haul-qt"
+
+# One line per process: "uid pid", for those session processes.
+candidates=$(for name in $session_procs; do
+    for pid in $(pgrep -x "$name" 2>/dev/null); do
+        uid=$(stat -c %u "/proc/$pid" 2>/dev/null) || continue
+        [ "$uid" -ne 0 ] && echo "$uid $pid"
+    done
+done)
+[ -n "$candidates" ] || exit 0
+
+done_uids=" "
+echo "$candidates" | while read -r uid pid; do
+    case "$done_uids" in *" $uid "*) continue ;; esac
+    env_lines=$(tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" |
+        grep -E '^(DBUS_SESSION_BUS_ADDRESS|XDG_[A-Z_]+|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|LANG|LANGUAGE|LC_[A-Z]+)=') || continue
+    printf '%s\n' "$env_lines" | grep -q '^DBUS_SESSION_BUS_ADDRESS=' || continue
+    done_uids="$done_uids$uid "
+
+    user=$(getent passwd "$uid" | cut -d: -f1)
+    home=$(getent passwd "$uid" | cut -d: -f6)
+    [ -n "$user" ] && [ -n "$home" ] || continue
+
+    was_running=no
+    pgrep -u "$uid" -x haul-tray >/dev/null 2>&1 && was_running=yes
+    override="$home/.config/autostart/haul-tray.desktop"
+    autostart=yes
+    [ -f "$override" ] && grep -q '^Hidden=true' "$override" && autostart=no
+
+    if [ "$was_running" = yes ]; then
+        [ "$mode" = restart ] || continue
+        stop_trays "$uid"
+    elif [ "$autostart" = no ]; then
+        continue
+    fi
+
+    set -- HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/local/bin:/usr/bin:/bin
+    while IFS= read -r kv; do
+        [ -n "$kv" ] && set -- "$@" "$kv"
+    done <<EOT
+$env_lines
+EOT
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u "$user" -- env -i "$@" setsid -f "$tray" >/dev/null 2>&1 </dev/null || true
+    elif command -v setpriv >/dev/null 2>&1; then
+        setpriv --reuid="$uid" --regid="$(id -g "$user")" --init-groups \
+            env -i "$@" setsid -f "$tray" >/dev/null 2>&1 </dev/null || true
+    fi
+done
+exit 0

@@ -59,6 +59,12 @@ fn dev_icon_path() -> String {
     if let Ok(p) = std::env::var("HAUL_ICON_PATH") {
         return p;
     }
+    // AppImage: our icons are inside the mounted image.
+    if let Some(dir) = std::env::var_os("APPDIR").map(|d| Path::new(&d).join("usr/share/icons"))
+        && dir.join("hicolor/scalable/status/haul-up-to-date.svg").exists()
+    {
+        return dir.display().to_string();
+    }
     let exe = std::env::current_exe().ok();
     for up in [2, 3] {
         if let Some(root) = exe.as_ref().and_then(|e| e.ancestors().nth(up)) {

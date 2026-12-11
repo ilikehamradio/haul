@@ -42,6 +42,8 @@ for b in haul haul-gtk haul-qt haul-tray; do
 done
 rm_file "$DESTDIR/usr/lib/haul/haul-helper"
 rm_file "$DESTDIR/usr/lib/haul/haul-sudo"
+rm_file "$DESTDIR/usr/lib/haul/haul-self-install"
+rm_file "$DESTDIR/usr/lib/haul/haul-start-tray"
 rmdir "$DESTDIR/usr/lib/haul" 2>/dev/null || true
 rm_file "$DESTDIR/usr/share/polkit-1/actions/org.haul.policy"
 rm_file "$DESTDIR$PREFIX/share/applications/org.haul.Haul.desktop"

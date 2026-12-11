@@ -15,6 +15,7 @@ optdepends=(
     'pacman-contrib: smarter package cache cleaning (paccache)'
 )
 options=('!lto' '!debug')
+install=haul.install
 
 _srcdir="$(realpath "$startdir/../..")"
 
@@ -38,6 +39,8 @@ package() {
     for b in haul haul-gtk haul-qt haul-tray; do install -Dm755 "$T/$b" "$pkgdir/usr/bin/$b"; done
     install -Dm755 "$T/haul-helper" "$pkgdir/usr/lib/haul/haul-helper"
     install -Dm755 data/haul-sudo "$pkgdir/usr/lib/haul/haul-sudo"
+    install -Dm755 data/haul-self-install "$pkgdir/usr/lib/haul/haul-self-install"
+    install -Dm755 data/haul-start-tray "$pkgdir/usr/lib/haul/haul-start-tray"
     install -Dm644 data/polkit/org.haul.policy "$pkgdir/usr/share/polkit-1/actions/org.haul.policy"
     # Open with Haul: AppImages only (pacman cannot install .deb/.rpm).
     sh scripts/desktop-entry.sh none < data/applications/org.haul.Haul.desktop |

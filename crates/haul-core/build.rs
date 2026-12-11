@@ -24,7 +24,10 @@ fn main() {
     // Built by CI (packages, AppImage) or from a local checkout (install.sh).
     let ci = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
     println!("cargo:rustc-env=HAUL_BUILT_BY_CI={}", if ci { "1" } else { "" });
-    println!("cargo:rustc-env=HAUL_SOURCE_DIR={}", root.display());
+    // Haul updates itself by building a fresh clone in a temp dir; that
+    // build must still point at the checkout it belongs to.
+    let source_dir = std::env::var("HAUL_SOURCE_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| root.display().to_string());
+    println!("cargo:rustc-env=HAUL_SOURCE_DIR={source_dir}");
 
     // Rebuild when the checked-out commit changes. Only existing paths: a
     // missing one would make cargo rerun this on every build.
@@ -42,5 +45,6 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     println!("cargo:rerun-if-env-changed=GITHUB_ACTIONS");
+    println!("cargo:rerun-if-env-changed=HAUL_SOURCE_DIR");
     println!("cargo:rerun-if-changed=build.rs");
 }
