@@ -53,6 +53,19 @@ Kirigami.ApplicationWindow {
         if (["explore", "installed", "updates", "settings"].includes(page)) showSection(page)
         if (file) openFile(file)
     }
+    // After Haul updated itself: restart into the new build. The new window
+    // takes focus (KWin focuses new windows), so while Haul is in the
+    // background the restart waits until the user comes back to it.
+    property bool restartPending: false
+    function restartAfterUpdate() {
+        if (!root.active) {
+            restartPending = true
+            return
+        }
+        backend.relaunchAfterExit()
+        Qt.quit()
+    }
+    onActiveChanged: if (active && restartPending) restartAfterUpdate()
     // An AppImage, .deb or .rpm (file manager, Add AppImage, drag and drop).
     // Like Gear Lever, asks first when an app of the same name is integrated.
     function openFile(path) {

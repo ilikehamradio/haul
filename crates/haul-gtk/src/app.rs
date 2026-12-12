@@ -349,14 +349,28 @@ impl App {
     }
 
     /// Update Haul itself, then restart on the Updates page running the
-    /// new build.
+    /// new build. The new window takes focus (KWin focuses new windows),
+    /// so while Haul is in the background the restart waits until the
+    /// user comes back to it.
     pub fn update_haul(self: &Rc<Self>) {
         let app = self.clone();
         self.run_job("Updating Haul", Job::UpdateHaul, move || {
-            haul_core::selfupdate::relaunch_after_exit("updates");
-            if let Some(a) = app.window.application() {
-                a.quit();
+            let restart = |w: &adw::ApplicationWindow| {
+                haul_core::selfupdate::relaunch_after_exit("updates");
+                if let Some(a) = w.application() {
+                    a.quit();
+                }
+            };
+            if app.window.is_active() {
+                restart(&app.window);
+                return;
             }
+            let done = Cell::new(false);
+            app.window.connect_is_active_notify(move |w| {
+                if w.is_active() && !done.replace(true) {
+                    restart(w);
+                }
+            });
         });
     }
 

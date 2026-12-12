@@ -35,10 +35,7 @@ Kirigami.ScrollablePage {
     readonly property bool haulInstallable: !!st.haulUpdate && st.haulUpdate.installable
     // Update Haul itself, then restart on this page running the new build.
     function updateHaul() {
-        applicationWindow().job.start("Updating Haul", "update-haul", "", "", () => {
-            applicationWindow().backend.relaunchAfterExit()
-            Qt.quit()
-        })
+        applicationWindow().job.start("Updating Haul", "update-haul", "", "", () => applicationWindow().restartAfterUpdate())
     }
 
     function check() {
