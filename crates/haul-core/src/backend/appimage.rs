@@ -1290,6 +1290,17 @@ impl AppImage {
         Ok(())
     }
 
+    /// Update the integrated AppImage at `path` with `new_file` the way any
+    /// AppImage update is installed (same file, menu entry, icon and
+    /// settings). `Ok(false)` when no integrated AppImage is at `path`.
+    pub fn update_file(&self, path: &Path, new_file: &Path, sink: Sink) -> Result<bool> {
+        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let target = canon(path);
+        let Some(e) = entries().into_iter().find(|e| canon(&e.path) == target) else { return Ok(false) };
+        self.replace_in_place(&e, new_file, sink)?;
+        Ok(true)
+    }
+
     /// Set (Some) or clear (None) the update source; stored in gearlever.conf
     /// so Gear Lever uses the same one.
     pub fn set_update_override(&self, id: &str, value: Option<String>) -> Result<()> {
@@ -1307,7 +1318,7 @@ impl AppImage {
 /// Move a file over `dest` atomically. Downloads are made in the system
 /// temp dir, which is often another filesystem (tmpfs): then copy it next
 /// to `dest` first and rename that.
-fn move_into_place(source: &Path, dest: &Path) -> Result<()> {
+pub(crate) fn move_into_place(source: &Path, dest: &Path) -> Result<()> {
     if std::fs::rename(source, dest).is_ok() {
         return Ok(());
     }

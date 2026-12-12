@@ -25,7 +25,8 @@ Commands:
   upgrade                 Update everything
   skip <source> <id>      Remove an update from the list until a newer version comes out
   skipped [--restore]     List skipped updates, or show them all again
-  self-update             Update Haul from its source checkout
+  self-update             Update Haul the way it was installed (package, AppImage, checkout)
+  version                 Show this build and how it was installed and updates
   appimage <file> [--keep|--replace]
                           Integrate an AppImage (Gear Lever compatible). If an
                           app of the same name is integrated: keep both, or
@@ -323,6 +324,13 @@ fn main() -> anyhow::Result<()> {
             }
         }
         "self-update" => engine().update_haul(cli_sink())?,
+        "version" => {
+            use haul_core::selfupdate;
+            let c = selfupdate::COMMIT;
+            println!("haul {} ({})", env!("CARGO_PKG_VERSION"), if c.is_empty() { "unknown commit" } else { &c[..c.len().min(7)] });
+            println!("installed as: {}", selfupdate::install_kind().label());
+            println!("updates: {}", selfupdate::how_to_update());
+        }
         "appimage-source" => {
             let id = rest.first().ok_or_else(|| anyhow::anyhow!("usage: haul appimage-source <id> [url]"))?;
             engine().set_appimage_update_source(id, rest.get(1).cloned())?;

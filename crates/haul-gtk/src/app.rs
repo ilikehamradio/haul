@@ -18,7 +18,7 @@ const LOG_LIMIT: i32 = 200_000;
 pub enum Job {
     Tx(Transaction),
     UpdateAll,
-    /// Haul itself, from its source checkout; the app restarts after.
+    /// Haul itself, the way it was installed; the app restarts after.
     UpdateHaul,
     CleanCache,
     RemoveOrphans,

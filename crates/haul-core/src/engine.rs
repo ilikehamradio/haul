@@ -790,9 +790,28 @@ impl Engine {
         self.set_config_in_memory(cfg)
     }
 
-    /// Update Haul itself from its source checkout (see
+    /// Update Haul itself the way it was installed (see
     /// [`crate::selfupdate::install`]). The caller restarts the app after.
     pub fn update_haul(&self, sink: Sink) -> Result<()> {
+        use crate::selfupdate::Install;
+        // A package update runs the package manager: not alongside another
+        // Haul operation that does.
+        let _lock = matches!(crate::selfupdate::install_kind(), Install::Deb | Install::Rpm | Install::Pacman)
+            .then(|| Self::lock_waiting(sink));
+        if crate::selfupdate::install_kind() == Install::AppImage {
+            // Integrated (Gear Lever layout): updated like any other
+            // integrated AppImage, keeping its menu entry and settings.
+            let target = crate::selfupdate::running_appimage().context("cannot tell which AppImage Haul runs from")?;
+            let (_tmp, file) = crate::selfupdate::download_appimage(sink)?;
+            sink(Event::Status { text: "Installing the new Haul".into(), fraction: None });
+            let appimage = self.backends.read().unwrap().appimage.clone();
+            if let Some(a) = appimage
+                && a.update_file(&target, &file, sink)?
+            {
+                return Ok(());
+            }
+            return crate::selfupdate::replace_appimage(&target, &file);
+        }
         crate::selfupdate::install(sink)
     }
 
