@@ -304,6 +304,7 @@ fn single_instance() -> Option<std::fs::File> {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    haul_core::util::fix_working_dir();
     let Some(_lock) = single_instance() else {
         log::info!("haul-tray is already running");
         return;

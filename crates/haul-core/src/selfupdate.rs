@@ -520,6 +520,7 @@ pub fn relaunch_after_exit(page: &str) {
     let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2" --page "$3""#;
     let r = Command::new("setsid")
         .args(["-f", "sh", "-c", script, "sh"])
+        .current_dir(dirs::home_dir().filter(|h| h.is_dir()).unwrap_or_else(|| "/".into()))
         .arg(std::process::id().to_string())
         .arg(haul)
         .arg(page)

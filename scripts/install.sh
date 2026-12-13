@@ -229,11 +229,17 @@ start_tray() {
     done <<EOT
 $session
 EOT
-    if [ "$(id -u)" -eq 0 ] && [ "$user" != root ]; then
-        sudo -u "$user" -H env "$@" setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
-    else
-        env "$@" setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
-    fi
+    # Not from here: this may be a temporary clone (a self-update) that is
+    # deleted afterwards, and the tray, and every window it opens, would
+    # inherit a working directory that no longer exists.
+    (
+        cd /
+        if [ "$(id -u)" -eq 0 ] && [ "$user" != root ]; then
+            sudo -u "$user" -H env "$@" setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
+        else
+            env "$@" setsid -f "$PREFIX/bin/haul-tray" >/dev/null 2>&1 </dev/null || true
+        fi
+    )
     note "Started the tray icon."
 }
 

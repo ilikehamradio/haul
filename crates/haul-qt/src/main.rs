@@ -17,6 +17,7 @@ unsafe extern "C" {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    haul_core::util::fix_working_dir();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "--probe") {
         // SAFETY: no arguments; only reads Qt's install paths.

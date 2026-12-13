@@ -1,6 +1,20 @@
-//! Small helpers without external dependencies.
+//! Small helpers.
 
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// If this process's working directory has been deleted (it was started
+/// from a temporary directory that is gone now), move to the home
+/// directory: programs run from a missing directory, git among them,
+/// fail before doing anything.
+pub fn fix_working_dir() {
+    if std::env::current_dir().is_ok_and(|d| d.is_dir()) {
+        return;
+    }
+    let home = dirs::home_dir().filter(|h| h.is_dir()).unwrap_or_else(|| "/".into());
+    if let Err(e) = std::env::set_current_dir(&home) {
+        log::warn!("could not change to {}: {e}", home.display());
+    }
+}
 
 pub fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
