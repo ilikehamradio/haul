@@ -45,6 +45,17 @@ fn valid_name(n: &str) -> bool {
         && n.chars().all(|c| c.is_ascii_alphanumeric() || "@._+:-".contains(c))
 }
 
+/// A pacman sync target: a package name, optionally qualified by its
+/// repository as paru passes repo dependencies (`extra/python-tqdm`).
+fn valid_target(t: &str) -> bool {
+    match t.split_once('/') {
+        Some((repo, name)) => {
+            valid_name(repo) && valid_name(name) && !matches!(repo, "." | "..") && !matches!(name, "." | "..")
+        }
+        None => valid_name(t),
+    }
+}
+
 /// Resolve a tool from trusted system directories only.
 fn tool(name: &str) -> Option<String> {
     ["/usr/bin", "/usr/sbin", "/bin", "/sbin"]
@@ -95,7 +106,7 @@ fn pacman_exec(args: &[String]) -> ExitCode {
         if PACMAN_FORBIDDEN.contains(&flag) {
             return die(&format!("pacman-exec: option {flag} not allowed"));
         }
-        if !a.starts_with('-') && !a.starts_with('/') && !valid_name(a) {
+        if !a.starts_with('-') && !a.starts_with('/') && !valid_target(a) {
             return die(&format!("pacman-exec: invalid argument {a:?}"));
         }
         if a.starts_with('/') && !(a.contains(".pkg.tar") && !a.contains("..")) {
@@ -323,5 +334,23 @@ fn main() -> ExitCode {
         Ok(c) => exec(c),
         Err(e) if e.is_empty() => ExitCode::SUCCESS,
         Err(e) => die(&e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_target;
+
+    #[test]
+    fn pacman_targets() {
+        assert!(valid_target("python-tqdm"));
+        assert!(valid_target("extra/python-tqdm"));
+        assert!(valid_target("core-testing/glibc"));
+        assert!(!valid_target("extra/"));
+        assert!(!valid_target("/python-tqdm"));
+        assert!(!valid_target("../x"));
+        assert!(!valid_target("extra/../x"));
+        assert!(!valid_target("a/b/c"));
+        assert!(!valid_target("extra/-x"));
     }
 }
