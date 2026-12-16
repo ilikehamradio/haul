@@ -15,7 +15,8 @@
 //!   remove-orphans <backend>
 //!   pacman-exec <pacman args>...      (used by paru through haul-sudo)
 //!   install-file <backend> <path>     (a local .deb for apt, .rpm for
-//!                                      dnf/zypper, opened from the file manager)
+//!                                      dnf/zypper, Arch package for pacman,
+//!                                      opened from the file manager)
 //!   session                           (serve the verbs above for one
 //!                                      operation, see session.rs)
 //!   session-client <verb> [...]       (unprivileged: send a request to
@@ -121,9 +122,13 @@ fn pacman_exec(args: &[String]) -> ExitCode {
 /// Install a local package file chosen by the user.
 fn install_file(args: &[String]) -> ExitCode {
     let [backend, path] = args else { return die("install-file needs a backend and a file") };
-    let want = match backend.as_str() {
-        "apt" => ".deb",
-        "dnf" | "zypper" => ".rpm",
+    let want: &[&str] = match backend.as_str() {
+        "apt" => &[".deb"],
+        "dnf" | "zypper" => &[".rpm"],
+        "pacman" => &[
+            ".pkg.tar", ".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz", ".pkg.tar.bz2", ".pkg.tar.lz4", ".pkg.tar.lzo",
+            ".pkg.tar.lrz", ".pkg.tar.z",
+        ],
         b => return die(&format!("install-file: unsupported backend {b}")),
     };
     // An absolute path to a regular file of the right type, resolved now so
@@ -133,8 +138,9 @@ fn install_file(args: &[String]) -> ExitCode {
     }
     let Ok(real) = std::fs::canonicalize(path) else { return die(&format!("cannot open {path:?}")) };
     let Some(real) = real.to_str().map(String::from) else { return die("file name is not valid UTF-8") };
-    if !real.to_ascii_lowercase().ends_with(want) {
-        return die(&format!("{backend} installs {want} files only"));
+    let lower = real.to_ascii_lowercase();
+    if !want.iter().any(|w| lower.ends_with(w)) {
+        return die(&format!("{backend} installs {} files only", want[0]));
     }
     if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
         return die(&format!("{real:?} is not a regular file"));
@@ -149,6 +155,13 @@ fn install_file(args: &[String]) -> ExitCode {
         }),
         "dnf" => cmd("dnf").map(|mut c| {
             c.args(["install", "-y"]).arg(&real);
+            c
+        }),
+        // Dependencies come from the repositories; the user saw the file's
+        // details (and its signature is checked by pacman.conf's
+        // LocalFileSigLevel).
+        "pacman" => cmd("pacman").map(|mut c| {
+            c.args(["-U", "--noconfirm", "--noprogressbar"]).arg(&real);
             c
         }),
         _ => cmd("zypper").map(|mut c| {

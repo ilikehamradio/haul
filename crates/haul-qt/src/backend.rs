@@ -49,8 +49,8 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadOrphans"]
         fn load_orphans(self: Pin<&mut Backend>);
-        /// Before opening a file: is it an AppImage that (or one with the
-        /// same name) is already integrated? Answers with `fileChecked`.
+        /// Before opening a file: what it is and what opening it would do
+        /// (see haul_core::fileinfo). Answers with `fileChecked`.
         #[qinvokable]
         #[cxx_name = "checkFile"]
         fn check_file(self: Pin<&mut Backend>, path: &QString);
@@ -140,11 +140,11 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "pkgbuildLoaded"]
         fn pkgbuild_loaded(self: Pin<&mut Backend>, base: QString, text: QString, ok: bool);
-        /// `integrated`: name of the identical integrated AppImage;
-        /// `sameName`: name of a different one with the same name.
+        /// `json`: haul_core::fileinfo::FileInfo plus iconSource, sizes as
+        /// text and the main button's label; or {"error": message}.
         #[qsignal]
         #[cxx_name = "fileChecked"]
-        fn file_checked(self: Pin<&mut Backend>, path: QString, integrated: QString, same_name: QString);
+        fn file_checked(self: Pin<&mut Backend>, path: QString, json: QString);
         #[qsignal]
         #[cxx_name = "orphansLoaded"]
         fn orphans_loaded(self: Pin<&mut Backend>, json: QString);
@@ -325,12 +325,22 @@ impl qobject::Backend {
         spawn_emit!(
             self,
             {
-                let c = engine().check_appimage(std::path::Path::new(&path)).ok().flatten();
-                let integrated = c.as_ref().and_then(|c| c.integrated.as_ref().map(|_| c.name.clone())).unwrap_or_default();
-                let same = c.as_ref().and_then(|c| c.same_name.as_ref().map(|_| c.name.clone())).unwrap_or_default();
-                (path, integrated, same)
+                let json = match engine().inspect_file(std::path::Path::new(&path)) {
+                    Ok(i) => {
+                        let mut v = serde_json::to_value(&i).unwrap_or(Value::Null);
+                        if let Some(o) = v.as_object_mut() {
+                            o.insert("iconSource".into(), json!(icon_source(&i.icon)));
+                            o.insert("fileSizeText".into(), json!(haul_core::human_size(i.file_size)));
+                            o.insert("installedSizeText".into(), json!(i.installed_size.map(haul_core::human_size).unwrap_or_default()));
+                            o.insert("verb".into(), json!(i.plan.verb()));
+                        }
+                        v.to_string()
+                    }
+                    Err(e) => json!({ "error": format!("{e:#}") }).to_string(),
+                };
+                (path, json)
             },
-            |obj, r| obj.as_mut().file_checked(QString::from(&r.0), QString::from(&r.1), QString::from(&r.2))
+            |obj, r| obj.as_mut().file_checked(QString::from(&r.0), QString::from(&r.1))
         );
     }
 

@@ -9,7 +9,7 @@ Terminal=false
 Categories=System;PackageManager;
 Keywords=software;package;install;update;flatpak;appimage;aur;pacman;apt;dnf;store;
 StartupNotify=true
-MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/vnd.debian.binary-package;application/x-rpm;
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/vnd.debian.binary-package;application/x-rpm;application/x-alpm-package;
 Actions=updates;
 
 [Desktop Action updates]

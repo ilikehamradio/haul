@@ -22,7 +22,7 @@ pub enum Job {
     UpdateHaul,
     CleanCache,
     RemoveOrphans,
-    /// An AppImage, .deb or .rpm to integrate or install; for an AppImage,
+    /// An AppImage, .deb, .rpm or Arch package to integrate or install; for an AppImage,
     /// what to do when an app of the same name is integrated.
     OpenFile(PathBuf, Option<Duplicate>),
     /// Snapshot mode only: fake progress for rendering the dialog.
@@ -100,45 +100,11 @@ impl App {
         });
     }
 
-    /// Integrate an AppImage or install a .deb/.rpm. Like Gear Lever, asks
-    /// first when an app with the same name is already integrated.
+    /// An AppImage, .deb, .rpm or Arch package from the file manager: show
+    /// what it is and what opening it would do; nothing happens until the
+    /// user picks Install (or Keep Both / Replace for a taken AppImage name).
     pub fn open_file(self: &Rc<Self>, path: PathBuf) {
-        let title = haul_core::engine::OpenKind::title(&path);
-        let app = self.clone();
-        let engine = self.engine.clone();
-        let p = path.clone();
-        App::spawn(
-            move || engine.check_appimage(&p).ok().flatten(),
-            move |check| match check {
-                Some(c) if c.integrated.is_some() => app.toast(&format!("{} is already integrated", c.name)),
-                Some(c) if c.same_name.is_some() => app.ask_duplicate(&c.name, path, title),
-                // Errors (unreadable file, ...) show in the job's dialog.
-                _ => app.run_job(&title, Job::OpenFile(path, None), || {}),
-            },
-        );
-    }
-
-    fn ask_duplicate(self: &Rc<Self>, name: &str, path: PathBuf, title: String) {
-        let d = adw::AlertDialog::new(
-            Some(&format!("Conflict with “{name}”")),
-            Some("There is already an app with the same name, how do you want to proceed? A replaced AppImage is moved to the trash."),
-        );
-        d.add_response("cancel", "Cancel");
-        d.add_response("keep", "Keep both");
-        d.add_response("replace", "Replace");
-        d.set_response_appearance("replace", adw::ResponseAppearance::Suggested);
-        d.set_default_response(Some("replace"));
-        d.set_close_response("cancel");
-        let app = self.clone();
-        d.connect_response(None, move |_, resp| {
-            let dup = match resp {
-                "keep" => Duplicate::Keep,
-                "replace" => Duplicate::Replace,
-                _ => return,
-            };
-            app.run_job(&title, Job::OpenFile(path.clone(), Some(dup)), || {});
-        });
-        d.present(Some(&self.window));
+        crate::preview::show(self, path);
     }
 
     pub fn show_error(&self, heading: &str, body: &str) {

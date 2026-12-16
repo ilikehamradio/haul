@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Software manager for Arch/Artix (pacman + AUR), Debian, Fedora and openSUSE with Flatpak and AppImage support"
 arch=('x86_64' 'aarch64')
 license=('GPL-3.0-or-later')
-depends=('gtk4' 'libadwaita' 'qt6-declarative' 'kirigami' 'polkit' 'pacman' 'fakeroot' 'squashfs-tools' 'dbus')
+depends=('gtk4' 'libadwaita' 'qt6-declarative' 'kirigami' 'polkit' 'pacman' 'fakeroot' 'squashfs-tools' 'dbus' 'libarchive')
 makedepends=('cargo' 'qt6-base' 'clang' 'lld')
 optdepends=(
     'paru: build and update AUR packages'
@@ -42,9 +42,12 @@ package() {
     install -Dm755 data/haul-self-install "$pkgdir/usr/lib/haul/haul-self-install"
     install -Dm755 data/haul-start-tray "$pkgdir/usr/lib/haul/haul-start-tray"
     install -Dm644 data/polkit/org.haul.policy "$pkgdir/usr/share/polkit-1/actions/org.haul.policy"
-    # Open with Haul: AppImages only (pacman cannot install .deb/.rpm).
-    sh scripts/desktop-entry.sh none < data/applications/org.haul.Haul.desktop |
+    # Open with Haul: AppImages and Arch packages (pacman cannot install
+    # .deb/.rpm). Arch packages get a MIME type of their own; pacman's
+    # shared-mime-info hook updates the database.
+    sh scripts/desktop-entry.sh pacman < data/applications/org.haul.Haul.desktop |
         install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/org.haul.Haul.desktop"
+    install -Dm644 data/mime/org.haul.Haul.xml "$pkgdir/usr/share/mime/packages/org.haul.Haul.xml"
     install -Dm644 data/haul-tray.desktop "$pkgdir/etc/xdg/autostart/haul-tray.desktop"
     install -Dm644 data/icons/hicolor/scalable/apps/haul.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/haul.svg"
     for f in data/icons/hicolor/scalable/status/*.svg; do

@@ -66,9 +66,14 @@ Kirigami.ApplicationWindow {
         Qt.quit()
     }
     onActiveChanged: if (active && restartPending) restartAfterUpdate()
-    // An AppImage, .deb or .rpm (file manager, Add AppImage, drag and drop).
-    // Like Gear Lever, asks first when an app of the same name is integrated.
+    // An AppImage, .deb, .rpm or Arch package (file manager, Add AppImage,
+    // drag and drop): a preview first, like GDebi; nothing happens until
+    // Install (or Keep Both / Replace for a taken AppImage name).
     function openFile(path) {
+        filePreview.path = path
+        filePreview.info = null
+        filePreview.error = ""
+        filePreview.open()
         backend.checkFile(path)
     }
     function startOpen(path, duplicate) {
@@ -76,36 +81,19 @@ Kirigami.ApplicationWindow {
     }
     Connections {
         target: root.backend
-        function onFileChecked(path, integrated, sameName) {
-            if (integrated !== "") {
-                root.showPassiveNotification(integrated + " is already integrated")
-            } else if (sameName !== "") {
-                conflictDialog.path = path
-                conflictDialog.appName = sameName
-                conflictDialog.open()
-            } else {
-                root.startOpen(path, "")
-            }
+        function onFileChecked(path, json) {
+            if (path !== filePreview.path) return
+            const r = JSON.parse(json)
+            if (r.error !== undefined) filePreview.error = r.error
+            else filePreview.info = r
         }
     }
-    Kirigami.PromptDialog {
-        id: conflictDialog
-        property string path: ""
-        property string appName: ""
-        title: "Conflict with “" + appName + "”"
-        subtitle: "There is already an app with the same name, how do you want to proceed? A replaced AppImage is moved to the trash."
-        standardButtons: Kirigami.Dialog.Cancel
-        customFooterActions: [
-            Kirigami.Action {
-                text: "Keep both"
-                onTriggered: { conflictDialog.close(); root.startOpen(conflictDialog.path, "keep") }
-            },
-            Kirigami.Action {
-                text: "Replace"
-                icon.name: "document-replace"
-                onTriggered: { conflictDialog.close(); root.startOpen(conflictDialog.path, "replace") }
-            }
-        ]
+    FilePreview {
+        id: filePreview
+        onGo: duplicate => root.startOpen(path, duplicate)
+        onLaunch: id => {
+            if (!root.backend.launch(JSON.stringify([id]))) root.showPassiveNotification("Could not start the app")
+        }
     }
     function closeLayers() {
         if (pageStack.layers.depth > 1) pageStack.layers.pop(pageStack.layers.get(0))

@@ -12,6 +12,7 @@ pub mod distro;
 pub mod engine;
 pub mod gearlever;
 pub mod exec;
+pub mod fileinfo;
 pub mod http;
 pub mod icons;
 pub mod model;

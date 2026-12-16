@@ -47,6 +47,7 @@ rm_file "$DESTDIR/usr/lib/haul/haul-start-tray"
 rmdir "$DESTDIR/usr/lib/haul" 2>/dev/null || true
 rm_file "$DESTDIR/usr/share/polkit-1/actions/org.haul.policy"
 rm_file "$DESTDIR$PREFIX/share/applications/org.haul.Haul.desktop"
+rm_file "$DESTDIR$PREFIX/share/mime/packages/org.haul.Haul.xml"
 rm_file "$DESTDIR/etc/xdg/autostart/haul-tray.desktop"
 rm_file "$DESTDIR$PREFIX/share/icons/hicolor/scalable/apps/haul.svg"
 for s in haul-checking haul-reboot-required haul-updates-available haul-up-to-date; do
@@ -57,6 +58,9 @@ if [ -z "$DESTDIR" ] && command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" || true
 fi
 # "Open with Haul" for AppImages and packages (MimeType in the desktop entry).
+if [ -z "$DESTDIR" ] && command -v update-mime-database >/dev/null; then
+    update-mime-database "$PREFIX/share/mime" >/dev/null 2>&1 || true
+fi
 if [ -z "$DESTDIR" ] && command -v update-desktop-database >/dev/null; then
     update-desktop-database -q "$PREFIX/share/applications" || true
 fi

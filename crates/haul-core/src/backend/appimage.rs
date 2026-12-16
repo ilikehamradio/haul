@@ -68,6 +68,24 @@ pub struct FileCheck {
     pub same_name: Option<Entry>,
 }
 
+/// See [`AppImage::preview`].
+pub struct Preview {
+    pub check: FileCheck,
+    /// `X-AppImage-Version` ("" when the desktop file has none).
+    pub version: String,
+    pub summary: String,
+    pub categories: Vec<String>,
+    pub terminal: bool,
+    /// The AppImage's icon, copied to Haul's cache.
+    pub icon: Option<PathBuf>,
+    /// 1 = ISO 9660, 2 = squashfs.
+    pub appimage_type: u8,
+    /// Embedded update information, described ("GitHub owner/repo · …").
+    pub update: Option<String>,
+    /// Where integrated AppImages go.
+    pub folder: PathBuf,
+}
+
 enum Mode {
     /// A new integration.
     New,
@@ -1106,6 +1124,46 @@ impl AppImage {
         let name = ex.desktop.as_deref().and_then(XdgEntry::parse).map(|x| x.name()).unwrap_or_default();
         let same_name = (!name.is_empty()).then(|| entries().into_iter().find(|e| e.name == name)).flatten();
         Ok(FileCheck { name, integrated: None, same_name })
+    }
+
+    /// What the preview screen shows before integrating: everything `check`
+    /// finds, plus the desktop file's details, the icon (copied to the cache
+    /// so the front-end can show it) and the embedded update information.
+    pub fn preview(&self, file: &Path) -> Result<Preview> {
+        let file = std::fs::canonicalize(file)?;
+        let info = inspect(&file)?;
+        let ex = extract_meta(&file, &info, self.cfg.appimage.allow_self_extract)?;
+        let xdg = ex.desktop.as_deref().and_then(XdgEntry::parse);
+        let name = xdg.as_ref().map(|x| x.name()).unwrap_or_default();
+        let integrated = Self::integrated_copy(&file);
+        let same_name = match &integrated {
+            Some(_) => None,
+            None => (!name.is_empty()).then(|| entries().into_iter().find(|e| e.name == name)).flatten(),
+        };
+        let icon = ex.icon.as_ref().and_then(|(src, ext)| {
+            let dir = cache_dir().join("preview-icons");
+            std::fs::create_dir_all(&dir).ok()?;
+            let key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                file.hash(&mut h);
+                format!("{:016x}", h.finish())
+            };
+            let dest = dir.join(if ext.is_empty() { key } else { format!("{key}.{ext}") });
+            std::fs::copy(src, &dest).ok()?;
+            Some(dest)
+        });
+        Ok(Preview {
+            check: FileCheck { name: name.clone(), integrated, same_name },
+            version: xdg.as_ref().map(|x| x.get("X-AppImage-Version")).unwrap_or_default(),
+            summary: xdg.as_ref().map(|x| x.comment()).unwrap_or_default(),
+            categories: xdg.as_ref().map(|x| x.categories()).unwrap_or_default(),
+            terminal: xdg.as_ref().is_some_and(|x| x.terminal()),
+            icon,
+            appimage_type: info.appimage_type,
+            update: info.update_info.as_deref().and_then(UpdateSource::from_embedded).map(|s| s.describe()),
+            folder: self.folder(),
+        })
     }
 
     /// Integrate an AppImage file the way Gear Lever does. When an app with

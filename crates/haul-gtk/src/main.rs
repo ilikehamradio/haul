@@ -3,6 +3,7 @@
 mod app;
 mod details;
 mod explore;
+mod preview;
 mod installed;
 mod settings;
 mod updates;
@@ -240,7 +241,8 @@ fn build_ui(gapp: &adw::Application) -> Rc<Ui> {
 /// Development aid: `HAUL_SNAPSHOT=/path.png` renders the window itself to a
 /// PNG after a delay and quits. Optional: HAUL_SNAPSHOT_PAGE (explore,
 /// installed, updates), HAUL_SNAPSHOT_SEARCH (query),
-/// HAUL_SNAPSHOT_DETAILS (source:id), HAUL_SNAPSHOT_DELAY (seconds).
+/// HAUL_SNAPSHOT_DETAILS (source:id), HAUL_SNAPSHOT_OPEN (file to preview),
+/// HAUL_SNAPSHOT_DELAY (seconds).
 fn snapshot_for_debugging(app: &Rc<App>, explore: &Rc<explore::Explore>) {
     let Ok(path) = std::env::var("HAUL_SNAPSHOT") else { return };
     if let Ok(p) = std::env::var("HAUL_SNAPSHOT_PAGE") {
@@ -252,6 +254,9 @@ fn snapshot_for_debugging(app: &Rc<App>, explore: &Rc<explore::Explore>) {
     }
     if let Ok(title) = std::env::var("HAUL_SNAPSHOT_JOB") {
         app.run_job(&title, app::Job::Demo, || {});
+    }
+    if let Ok(f) = std::env::var("HAUL_SNAPSHOT_OPEN") {
+        app.open_file(f.into());
     }
     if let Ok(q) = std::env::var("HAUL_SNAPSHOT_SEARCH") {
         explore.search(app, q);

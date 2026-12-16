@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Arch Linux packages, so file managers can offer "Open with Haul" for
+     them (shared-mime-info only knows them as zstd/xz/... compressed files). -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-alpm-package">
+    <comment>Arch Linux package</comment>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.pkg.tar.zst" weight="60"/>
+    <glob pattern="*.pkg.tar.xz" weight="60"/>
+    <glob pattern="*.pkg.tar.gz" weight="60"/>
+    <glob pattern="*.pkg.tar.bz2" weight="60"/>
+    <glob pattern="*.pkg.tar.lz4" weight="60"/>
+    <glob pattern="*.pkg.tar" weight="60"/>
+  </mime-type>
+</mime-info>

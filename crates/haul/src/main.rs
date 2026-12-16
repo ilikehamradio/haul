@@ -10,7 +10,7 @@ use std::process::Command;
 
 const USAGE: &str = "\
 Usage: haul [--page explore|installed|updates|settings] [--gtk|--qt]
-       haul [--open] <file>    Open an AppImage, .deb or .rpm in the app
+       haul [--open] <file>    Open an AppImage, .deb, .rpm or Arch package in the app
        haul <command> [args]
 
 Commands:
@@ -32,7 +32,8 @@ Commands:
                           app of the same name is integrated: keep both, or
                           replace it (asked when neither is given)
   open <file> [--keep|--replace]
-                          Integrate an AppImage or install a .deb/.rpm package
+                          Integrate an AppImage or install a .deb, .rpm or Arch package
+  inspect <file>          Show what a file is and what opening it would do
   appimage-source <id> [url]  Set or clear an AppImage update source (shared with Gear Lever)
   category <id>           List a browse category with timings (e.g. development)
   toolkit                 Print which GUI toolkit would be used
@@ -330,6 +331,36 @@ fn main() -> anyhow::Result<()> {
             println!("haul {} ({})", env!("CARGO_PKG_VERSION"), if c.is_empty() { "unknown commit" } else { &c[..c.len().min(7)] });
             println!("installed as: {}", selfupdate::install_kind().label());
             println!("updates: {}", selfupdate::how_to_update());
+        }
+        "inspect" => {
+            let f = rest.first().ok_or_else(|| anyhow::anyhow!("usage: haul inspect <file>"))?;
+            let i = engine().inspect_file(&PathBuf::from(absolute(f)))?;
+            println!("{} {}  ({})", i.name, i.version, i.kind_label);
+            if !i.summary.is_empty() {
+                println!("{}", i.summary);
+            }
+            println!();
+            for (k, v) in &i.details {
+                println!("{k:>18}: {v}");
+            }
+            println!("{:>18}: {}", "File size", human_size(i.file_size));
+            if let Some(s) = i.installed_size {
+                println!("{:>18}: {}", "Installed size", human_size(s));
+            }
+            if let Some(h) = &i.homepage {
+                println!("{:>18}: {h}", "Homepage");
+            }
+            if !i.depends.is_empty() {
+                println!("{:>18}: {}", "Depends on", i.depends.join(", "));
+            }
+            if !i.description.is_empty() {
+                println!("\n{}", i.description);
+            }
+            println!("\n{}", i.status);
+            match &i.problem {
+                Some(p) => println!("Can't open here: {p}"),
+                None => println!("Open with: haul open {}", haul_core::desktop_entry::shlex_quote(&i.path)),
+            }
         }
         "appimage-source" => {
             let id = rest.first().ok_or_else(|| anyhow::anyhow!("usage: haul appimage-source <id> [url]"))?;

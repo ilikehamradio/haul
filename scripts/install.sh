@@ -141,10 +141,10 @@ say "Installing to $DESTDIR$PREFIX"
 
 # The desktop entry offers "Open with Haul" for AppImages and for the
 # package type this system installs: .deb with apt, .rpm with dnf/zypper,
-# neither on Arch. Packagers set HAUL_OPEN_PACKAGES=deb|rpm|none.
+# Arch packages with pacman. Packagers set HAUL_OPEN_PACKAGES=deb|rpm|pacman|none.
 open_pkgs=${HAUL_OPEN_PACKAGES:-}
 if [ -z "$open_pkgs" ]; then
-    if command -v pacman >/dev/null; then open_pkgs=none
+    if command -v pacman >/dev/null; then open_pkgs=pacman
     elif command -v apt-get >/dev/null; then open_pkgs=deb
     elif command -v dnf >/dev/null || command -v zypper >/dev/null; then open_pkgs=rpm
     else open_pkgs=none
@@ -171,6 +171,10 @@ manifest() {
     printf '755\t%s\t%s\n' data/haul-start-tray "$DESTDIR/usr/lib/haul/haul-start-tray"
     printf '644\t%s\t%s\n' data/polkit/org.haul.policy "$DESTDIR/usr/share/polkit-1/actions/org.haul.policy"
     printf '644\t%s\t%s\n' "$desktop_entry" "$DESTDIR$PREFIX/share/applications/org.haul.Haul.desktop"
+    # Arch packages have no MIME type of their own in shared-mime-info.
+    if [ "$open_pkgs" = pacman ]; then
+        printf '644\t%s\t%s\n' data/mime/org.haul.Haul.xml "$DESTDIR$PREFIX/share/mime/packages/org.haul.Haul.xml"
+    fi
     printf '644\t%s\t%s\n' data/haul-tray.desktop "$DESTDIR/etc/xdg/autostart/haul-tray.desktop"
     printf '644\t%s\t%s\n' data/icons/hicolor/scalable/apps/haul.svg "$DESTDIR$PREFIX/share/icons/hicolor/scalable/apps/haul.svg"
     for f in data/icons/hicolor/scalable/status/*.svg; do
@@ -343,6 +347,9 @@ if [ "$manage" = yes ] && command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" || true
 fi
 # "Open with Haul" for AppImages and packages (MimeType in the desktop entry).
+if [ "$manage" = yes ] && [ "$open_pkgs" = pacman ] && command -v update-mime-database >/dev/null; then
+    update-mime-database "$PREFIX/share/mime" >/dev/null 2>&1 || true
+fi
 if [ "$manage" = yes ] && command -v update-desktop-database >/dev/null; then
     update-desktop-database -q "$PREFIX/share/applications" || true
 fi

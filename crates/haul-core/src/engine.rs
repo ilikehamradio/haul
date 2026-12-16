@@ -1102,19 +1102,43 @@ impl Engine {
         a.check(file).map(Some)
     }
 
+    /// Everything the preview screen shows about a file before it is opened:
+    /// its details and what opening it would do (install, upgrade, ...).
+    pub fn inspect_file(&self, file: &Path) -> Result<crate::fileinfo::FileInfo> {
+        let file = file.canonicalize().with_context(|| format!("cannot open {}", file.display()))?;
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let Some(kind) = OpenKind::of(&file) else {
+            bail!("{name} is not an AppImage, .deb, .rpm or Arch package")
+        };
+        match kind {
+            OpenKind::AppImage => {
+                let b = self.backends.read().unwrap().appimage.clone();
+                let Some(a) = b else { bail!("AppImage support is disabled") };
+                Ok(crate::fileinfo::appimage_info(&file, a.preview(&file)?))
+            }
+            OpenKind::Deb => crate::fileinfo::package_info(&file, "deb", &self.distro, None),
+            OpenKind::Rpm => crate::fileinfo::package_info(&file, "rpm", &self.distro, None),
+            OpenKind::Arch => {
+                let db = (self.distro.family == Family::Arch).then(|| crate::alpmdb::PacmanConf::load().db_path);
+                crate::fileinfo::package_info(&file, "arch", &self.distro, db.as_deref())
+            }
+        }
+    }
+
     /// Open a file from the file manager: integrate an AppImage, or install
-    /// a .deb or .rpm package with the system package manager.
+    /// a .deb, .rpm or Arch package with the system package manager.
     pub fn open_file(&self, file: &Path, duplicate: Option<Duplicate>, sink: Sink) -> Result<()> {
         let file = file.canonicalize().with_context(|| format!("cannot open {}", file.display()))?;
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let Some(kind) = OpenKind::of(&file) else {
-            bail!("{name} is not an AppImage, .deb or .rpm package")
+            bail!("{name} is not an AppImage, .deb, .rpm or Arch package")
         };
         let tool = self.distro.native_tool();
         let fits = match kind {
             OpenKind::AppImage => return self.install_appimage(&file, duplicate, sink).map(|_| ()),
             OpenKind::Deb => self.distro.family == Family::Debian,
             OpenKind::Rpm => matches!(self.distro.family, Family::Fedora | Family::Suse),
+            OpenKind::Arch => self.distro.family == Family::Arch,
         };
         if !fits {
             bail!(
@@ -1227,11 +1251,17 @@ pub enum OpenKind {
     AppImage,
     Deb,
     Rpm,
+    /// An Arch Linux package (`.pkg.tar.zst`, `.pkg.tar.xz`, ...).
+    Arch,
 }
 
 impl OpenKind {
     /// By extension; anything else that is an AppImage counts too.
     pub fn of(path: &Path) -> Option<OpenKind> {
+        let file_name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if is_arch_package_name(&file_name) {
+            return Some(OpenKind::Arch);
+        }
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         match ext.as_str() {
             "deb" => Some(OpenKind::Deb),
@@ -1246,6 +1276,7 @@ impl OpenKind {
             OpenKind::AppImage => "an AppImage",
             OpenKind::Deb => "a Debian (.deb)",
             OpenKind::Rpm => "an RPM (.rpm)",
+            OpenKind::Arch => "an Arch Linux (.pkg.tar)",
         }
     }
 
@@ -1257,4 +1288,11 @@ impl OpenKind {
             _ => format!("Installing {name}"),
         }
     }
+}
+
+/// `name-1.0-1-x86_64.pkg.tar.zst` and the other compressions makepkg uses.
+pub fn is_arch_package_name(lower_file_name: &str) -> bool {
+    [".pkg.tar", ".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz", ".pkg.tar.bz2", ".pkg.tar.lz4", ".pkg.tar.lzo", ".pkg.tar.lrz", ".pkg.tar.z"]
+        .iter()
+        .any(|ext| lower_file_name.ends_with(ext))
 }
