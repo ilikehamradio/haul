@@ -43,20 +43,47 @@ if [ "$mode" = stop ]; then
 fi
 [ -x "$tray" ] || exit 0
 
-# Processes that only run inside a graphical session. Their environment
-# holds the session bus the panel listens on (not always
-# /run/user/UID/bus: without systemd the desktop often runs its own bus).
+# Processes that only run inside a graphical session (panels, shells,
+# compositors, session managers). Their environment holds the session bus
+# the panel listens on (not always /run/user/UID/bus: without systemd the
+# desktop often runs its own bus).
+# (pgrep -x sees at most 15 characters of a name: keep them that short.)
 session_procs="plasmashell gnome-shell cinnamon xfce4-panel mate-panel lxqt-panel budgie-panel
-wf-panel kwin_wayland kwin_x11 ksmserver xfce4-session cinnamon-session mate-session lxqt-session
-haul-gtk haul-qt"
+wf-panel cosmic-panel cosmic-session cosmic-comp dde-dock wingpanel gala enlightenment lxpanel
+lxsession waybar polybar tint2 Hyprland sway niri labwc river kwin_wayland kwin_x11 ksmserver
+xfce4-session mate-session lxqt-session haul-gtk haul-qt"
 
-# One line per process: "uid pid", for those session processes.
-candidates=$(for name in $session_procs; do
-    for pid in $(pgrep -x "$name" 2>/dev/null); do
-        uid=$(stat -c %u "/proc/$pid" 2>/dev/null) || continue
-        [ "$uid" -ne 0 ] && echo "$uid $pid"
+# The pid of one of the user's graphical processes (WAYLAND_DISPLAY or
+# DISPLAY set) on the session bus most of them share: a desktop or window
+# manager not in that list still has its panel, apps and terminals there.
+graphical_pid() {
+    for d in /proc/[0-9]*; do
+        [ "$(stat -c %u "$d" 2>/dev/null)" = "$1" ] || continue
+        [ "$(cat "$d/comm" 2>/dev/null)" = haul-tray ] && continue
+        e=$(tr '\0' '\n' 2>/dev/null < "$d/environ") || continue
+        printf '%s\n' "$e" | grep -qE '^(WAYLAND_DISPLAY|DISPLAY)=.' || continue
+        bus=$(printf '%s\n' "$e" | grep -m1 '^DBUS_SESSION_BUS_ADDRESS=.') || continue
+        echo "${d#/proc/} $bus"
+    done | awk '{ n[$2]++; p[$2] = $1 } END { for (b in n) if (n[b] > m) { m = n[b]; best = p[b] } if (best) print best }'
+}
+
+# One line per process: "uid pid", for those session processes, then for
+# each other user with a graphical process, one found by graphical_pid.
+candidates=$(
+    for name in $session_procs; do
+        for pid in $(pgrep -x "$name" 2>/dev/null); do
+            uid=$(stat -c %u "/proc/$pid" 2>/dev/null) || continue
+            [ "$uid" -ne 0 ] && echo "$uid $pid"
+        done
     done
-done)
+    for uid in $(for d in /proc/[0-9]*; do
+        tr '\0' '\n' 2>/dev/null < "$d/environ" | grep -qE '^(WAYLAND_DISPLAY|DISPLAY)=.' && stat -c %u "$d" 2>/dev/null
+    done | sort -un); do
+        [ "$uid" -ne 0 ] || continue
+        pid=$(graphical_pid "$uid")
+        [ -n "$pid" ] && echo "$uid $pid"
+    done
+)
 [ -n "$candidates" ] || exit 0
 
 done_uids=" "

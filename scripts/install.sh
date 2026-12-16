@@ -197,18 +197,37 @@ any_running() {
 # /run/user/UID/bus: without systemd (e.g. Artix) the desktop is usually
 # started by dbus-run-session with a private bus address, and a tray on any
 # other bus never appears in the panel.
+# The pid of one of the user's graphical processes (WAYLAND_DISPLAY or
+# DISPLAY set) on the session bus most of them share: a desktop or window
+# manager not listed above still has its panel, apps and terminals there.
+graphical_pid() {
+    for d in /proc/[0-9]*; do
+        [ "$(stat -c %u "$d" 2>/dev/null)" = "$1" ] || continue
+        [ "$(cat "$d/comm" 2>/dev/null)" = haul-tray ] && continue
+        e=$(tr '\0' '\n' 2>/dev/null < "$d/environ") || continue
+        printf '%s\n' "$e" | grep -qE '^(WAYLAND_DISPLAY|DISPLAY)=.' || continue
+        bus=$(printf '%s\n' "$e" | grep -m1 '^DBUS_SESSION_BUS_ADDRESS=.') || continue
+        echo "${d#/proc/} $bus"
+    done | awk '{ n[$2]++; p[$2] = $1 } END { for (b in n) if (n[b] > m) { m = n[b]; best = p[b] } if (best) print best }'
+}
+
+# Panels, shells, compositors and session managers, which run only inside
+# a graphical session.
+# (pgrep -x sees at most 15 characters of a name: keep them that short.)
+session_procs="plasmashell gnome-shell cinnamon xfce4-panel mate-panel lxqt-panel budgie-panel
+wf-panel cosmic-panel cosmic-session cosmic-comp dde-dock wingpanel gala enlightenment lxpanel
+lxsession waybar polybar tint2 Hyprland sway niri labwc river kwin_wayland kwin_x11 ksmserver
+xfce4-session mate-session lxqt-session haul-gtk haul-qt"
+
 session_env() {
-    for name in plasmashell gnome-shell cinnamon xfce4-panel mate-panel lxqt-panel \
-                budgie-panel wf-panel kwin_wayland kwin_x11 ksmserver gnome-session-binary \
-                xfce4-session cinnamon-session mate-session lxqt-session haul-gtk haul-qt; do
-        for pid in $(pgrep -u "$user_uid" -x "$name" 2>/dev/null); do
-            e=$(tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" \
-                | grep -E '^(DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|DISPLAY|WAYLAND_DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XAUTHORITY)=') || continue
-            if printf '%s\n' "$e" | grep -q '^DBUS_SESSION_BUS_ADDRESS='; then
-                printf '%s\n' "$e"
-                return 0
-            fi
-        done
+    for pid in $(for name in $session_procs; do pgrep -u "$user_uid" -x "$name" 2>/dev/null; done) \
+               $(graphical_pid "$user_uid"); do
+        e=$(tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" \
+            | grep -E '^(DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|DISPLAY|WAYLAND_DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XAUTHORITY)=') || continue
+        if printf '%s\n' "$e" | grep -q '^DBUS_SESSION_BUS_ADDRESS='; then
+            printf '%s\n' "$e"
+            return 0
+        fi
     done
     # Last resort: the systemd-style per-user bus.
     if [ -S "/run/user/$user_uid/bus" ]; then
