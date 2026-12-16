@@ -206,20 +206,38 @@ impl App {
         let result = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<(), String>>));
         let result2 = result.clone();
         std::thread::spawn(move || {
+            // Held until the result is stored: `batched` drops `deliver`'s
+            // sender when the job returns, and the receive loop must not see
+            // the channel close before the result is there.
+            let keep_open = tx.clone();
             let deliver = move |b: Batch| {
                 let _ = tx.send_blocking(b);
             };
-            let r = haul_core::batch::batched(deliver, |sink| match job {
-                Job::Tx(t) => engine.run(&t, sink),
-                Job::UpdateAll => engine.update_all(sink),
-                Job::UpdateHaul => engine.update_haul(sink),
-                Job::CleanCache => engine.clean_cache(sink),
-                Job::RemoveOrphans => engine.remove_orphans(sink),
-                Job::OpenFile(p, dup) => engine.open_file(&p, dup, sink),
-                Job::Demo => haul_core::util::demo_job(sink),
+            let run = std::panic::AssertUnwindSafe(move || {
+                haul_core::batch::batched(deliver, |sink| match job {
+                    Job::Tx(t) => engine.run(&t, sink),
+                    Job::UpdateAll => engine.update_all(sink),
+                    Job::UpdateHaul => engine.update_haul(sink),
+                    Job::CleanCache => engine.clean_cache(sink),
+                    Job::RemoveOrphans => engine.remove_orphans(sink),
+                    Job::OpenFile(p, dup) => engine.open_file(&p, dup, sink),
+                    Job::Demo => haul_core::util::demo_job(sink),
+                })
             });
-            *result2.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
-            // Dropping the sender (with `deliver`) ends the receive loop.
+            let r = match std::panic::catch_unwind(run) {
+                Ok(r) => r.map_err(|e| format!("{e:#}")),
+                Err(p) => {
+                    let msg = p
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| p.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unknown cause".into());
+                    Err(format!("Haul hit an internal error: {msg}"))
+                }
+            };
+            *result2.lock().unwrap() = Some(r);
+            // Closing the channel now ends the receive loop.
+            drop(keep_open);
         });
 
         let app = self.clone();
