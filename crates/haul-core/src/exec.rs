@@ -97,14 +97,27 @@ pub fn stream(mut cmd: Command, sink: Sink) -> Result<()> {
     let status = child.wait()?;
     if !status.success() {
         let code = status.code().unwrap_or(-1);
-        // pkexec: 126 = auth dialog dismissed, 127 = not authorized.
         if cmd_program_is(&cmd, "pkexec") && (code == 126 || code == 127) {
-            bail!("Authorization was cancelled or denied");
+            // A pkexec failure, not the command's: its reason is the last line.
+            bail!("{}", auth_failure(code, tail.back().map(String::as_str).unwrap_or("")));
         }
         let tail: Vec<String> = tail.into_iter().collect();
         bail!("Command failed (exit code {code}).\n{}", tail.join("\n"));
     }
     Ok(())
+}
+
+/// The error for a pkexec exit of 126 (the password dialog was dismissed
+/// or timed out) or 127 (not authorized, e.g. no polkit agent is running),
+/// with pkexec's own reason when it gave one.
+fn auth_failure(code: i32, reason: &str) -> String {
+    let what = if code == 126 {
+        "Authorization was cancelled: the password dialog was closed or timed out"
+    } else {
+        "Authorization was denied"
+    };
+    let reason = reason.trim();
+    if reason.is_empty() { what.to_string() } else { format!("{what} ({reason})") }
 }
 
 fn cmd_program_is(cmd: &Command, name: &str) -> bool {
@@ -295,7 +308,7 @@ fn session(start: bool, sink: Sink) -> Result<Option<std::sync::Arc<Session>>> {
             sh.session = Some(s.clone());
             Ok(Some(s))
         }
-        Err(SessionError::Denied) => bail!("Authorization was cancelled or denied"),
+        Err(SessionError::Denied(msg)) => bail!("{msg}"),
         Err(SessionError::Other(e)) => {
             sink(Event::Log(format!("Could not start a privileged session ({e}); asking per command")));
             sh.unsupported = true;
@@ -305,7 +318,7 @@ fn session(start: bool, sink: Sink) -> Result<Option<std::sync::Arc<Session>>> {
 }
 
 enum SessionError {
-    Denied,
+    Denied(String),
     Other(String),
 }
 
@@ -329,10 +342,24 @@ impl Session {
             .arg("session")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| SessionError::Other(format!("cannot run pkexec: {e}")))?;
         let stdin = child.stdin.take();
+        // Keep pkexec's error output to explain a failure; drain it for the
+        // whole session so a full pipe never blocks the helper.
+        let stderr = child.stderr.take().map(|pipe| {
+            std::thread::spawn(move || {
+                let mut kept: VecDeque<String> = VecDeque::with_capacity(5);
+                split_lines(pipe, |l| {
+                    if kept.len() == 5 {
+                        kept.pop_front();
+                    }
+                    kept.push_back(l);
+                });
+                kept.into_iter().rfind(|l| !l.trim().is_empty()).unwrap_or_default()
+            })
+        });
         let mut line = String::new();
         if let Some(out) = child.stdout.take() {
             let _ = std::io::BufReader::new(out).read_line(&mut line);
@@ -346,11 +373,13 @@ impl Session {
             _ => {
                 drop(stdin);
                 let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
-                // pkexec: 126 = auth dialog dismissed, 127 = not authorized.
+                let reason = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
                 if code == 126 || code == 127 {
-                    Err(SessionError::Denied)
-                } else {
+                    Err(SessionError::Denied(auth_failure(code, &reason)))
+                } else if reason.is_empty() {
                     Err(SessionError::Other(format!("exit code {code}")))
+                } else {
+                    Err(SessionError::Other(format!("exit code {code}: {reason}")))
                 }
             }
         }

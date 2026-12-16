@@ -90,9 +90,19 @@ fn open_gui(page: Option<&str>) {
     if let Some(p) = page {
         c.args(["--page", p]);
     }
-    if let Err(e) = c.spawn() {
+    if let Err(e) = spawn_reaped(&mut c) {
         log::error!("could not start haul: {e}");
     }
+}
+
+/// Start a program and wait for it on a background thread, so it does not
+/// stay behind as a zombie under the long-running tray once it exits.
+fn spawn_reaped(cmd: &mut Command) -> std::io::Result<()> {
+    let mut child = cmd.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 fn summary(st: &Status) -> String {
@@ -189,7 +199,7 @@ impl ksni::Tray for HaulTray {
                     icon_name: "haul".into(),
                     activate: Box::new(move |_| match &url {
                         Some(u) => {
-                            let _ = Command::new("xdg-open").arg(u).spawn();
+                            let _ = spawn_reaped(Command::new("xdg-open").arg(u));
                         }
                         None => open_gui(Some("updates")),
                     }),
