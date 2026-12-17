@@ -135,7 +135,8 @@ impl Aur {
             bail!("paru is not installed. Install it to build packages from the AUR.");
         }
         let mut cmd = Command::new("paru");
-        let sudo = if self.cfg.aur.sudo_program == "pkexec" && Path::new(SUDO_SHIM).exists() {
+        let shim = self.cfg.aur.sudo_program == "pkexec" && Path::new(SUDO_SHIM).exists();
+        let sudo = if shim {
             if let Some(session) = exec::session_env(sink)? {
                 cmd.env("HAUL_SESSION", session);
             }
@@ -144,6 +145,13 @@ impl Aur {
             self.cfg.aur.sudo_program.as_str()
         };
         cmd.args(["--noconfirm", "--skipreview", "--color", "never", "--sudo", sudo]);
+        if shim {
+            // The shim elevates pacman only. A chroot build (`Chroot` in
+            // paru.conf) also needs arch-nspawn, mkarchroot and
+            // makechrootpkg's own sudo as root, so it cannot run here;
+            // build on the host instead.
+            cmd.arg("--nochroot");
+        }
         cmd.args(&self.cfg.aur.paru_flags);
         Ok(cmd)
     }
