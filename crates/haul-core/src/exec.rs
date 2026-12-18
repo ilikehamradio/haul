@@ -57,9 +57,60 @@ pub fn capture_status(program: &str, args: &[&str]) -> Result<(i32, String)> {
 
 /// Run a command and stream every output line (stdout and stderr, split on
 /// `\n` and `\r`) to `sink`. Fails with the tail of the output on error.
+///
+/// When the command is refused only because the desktop runs no polkit
+/// authentication agent (nothing can show the password dialog), an
+/// installed agent is started and the command is tried once more.
 pub fn stream(mut cmd: Command, sink: Sink) -> Result<()> {
-    let display = format!("{:?}", cmd);
     sink(Event::Log(format!("$ {}", pretty_cmd(&cmd))));
+    let Some(mut failed) = run_once(&mut cmd, sink)? else { return Ok(()) };
+    let pkexec = cmd_program_is(&cmd, "pkexec");
+    if failed.agent_missing(pkexec) && start_agent(sink) {
+        match run_once(&mut cmd, sink)? {
+            None => return Ok(()),
+            Some(f) => failed = f,
+        }
+    }
+    let code = failed.code;
+    if pkexec && (code == 126 || code == 127) {
+        // A pkexec failure, not the command's: its reason is the last line.
+        bail!("{}", auth_failure(code, failed.tail.last().map(String::as_str).unwrap_or("")));
+    }
+    let hint = if failed.agent_missing(false) { format!("\n{NO_AGENT_HINT}") } else { String::new() };
+    bail!("Command failed (exit code {code}).\n{}{hint}", failed.tail.join("\n"));
+}
+
+/// A command that ran and exited with an error.
+struct Failed {
+    code: i32,
+    /// The last lines of its output.
+    tail: Vec<String>,
+}
+
+impl Failed {
+    /// Refused for want of a polkit authentication agent: by pkexec, or by
+    /// a system service asking polkit itself (Flatpak's system helper).
+    fn agent_missing(&self, pkexec: bool) -> bool {
+        if pkexec {
+            return self.code == 127 && self.tail.iter().any(|l| is_agent_missing(l));
+        }
+        self.tail.iter().any(|l| l.contains("not allowed for user"))
+    }
+}
+
+/// pkexec's complaint when no agent is registered for the session: it then
+/// tries to ask on the terminal, and a graphical program has none.
+fn is_agent_missing(reason: &str) -> bool {
+    reason.contains("textual authentication agent") || reason.contains("No authentication agent found")
+}
+
+const NO_AGENT_HINT: &str = "This desktop is not running a password dialog (a polkit authentication agent), \
+so nothing could ask for permission. Install and start one, for example mate-polkit, lxpolkit or polkit-gnome, \
+then try again.";
+
+/// Run the command once, streaming its output. None on success.
+fn run_once(cmd: &mut Command, sink: Sink) -> Result<Option<Failed>> {
+    let display = format!("{:?}", cmd);
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -95,16 +146,10 @@ pub fn stream(mut cmd: Command, sink: Sink) -> Result<()> {
         let _ = r.join();
     }
     let status = child.wait()?;
-    if !status.success() {
-        let code = status.code().unwrap_or(-1);
-        if cmd_program_is(&cmd, "pkexec") && (code == 126 || code == 127) {
-            // A pkexec failure, not the command's: its reason is the last line.
-            bail!("{}", auth_failure(code, tail.back().map(String::as_str).unwrap_or("")));
-        }
-        let tail: Vec<String> = tail.into_iter().collect();
-        bail!("Command failed (exit code {code}).\n{}", tail.join("\n"));
+    if status.success() {
+        return Ok(None);
     }
-    Ok(())
+    Ok(Some(Failed { code: status.code().unwrap_or(-1), tail: tail.into_iter().collect() }))
 }
 
 /// The error for a pkexec exit of 126 (the password dialog was dismissed
@@ -117,7 +162,93 @@ fn auth_failure(code: i32, reason: &str) -> String {
         "Authorization was denied"
     };
     let reason = reason.trim();
+    if code == 127 && is_agent_missing(reason) {
+        return format!("{what}. {NO_AGENT_HINT}");
+    }
     if reason.is_empty() { what.to_string() } else { format!("{what} ({reason})") }
+}
+
+/// Agents by their path below a library directory, most common first.
+const AGENTS: &[&str] = &[
+    "policykit-1-gnome/polkit-gnome-authentication-agent-1",
+    "polkit-gnome/polkit-gnome-authentication-agent-1",
+    "polkit-gnome-authentication-agent-1",
+    "polkit-mate/polkit-mate-authentication-agent-1",
+    "mate-polkit/polkit-mate-authentication-agent-1",
+    "polkit-mate-authentication-agent-1",
+    "libexec/polkit-kde-authentication-agent-1",
+    "polkit-kde-authentication-agent-1",
+    "kf6/polkit-kde-authentication-agent-1",
+    "xfce-polkit/xfce-polkit",
+    "xfce-polkit",
+    "hyprpolkitagent/hyprpolkitagent",
+    "hyprpolkitagent",
+    "lxpolkit",
+    "lxqt-policykit-agent",
+];
+
+/// Process names (as in /proc/<pid>/comm, at most 15 characters) of agents
+/// and of desktop shells that are their own agent.
+fn is_agent_process(comm: &str) -> bool {
+    (comm.starts_with("polkit-") && comm != "polkit-agent-he")
+        || matches!(
+            comm,
+            "gnome-shell" | "cinnamon" | "cosmic-osd" | "lxpolkit" | "xfce-polkit" | "lxqt-policykit-" | "hyprpolkitagent"
+        )
+}
+
+/// Whether one of the user's processes is a known authentication agent.
+fn agent_running() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(me) = std::fs::metadata("/proc/self").map(|m| m.uid()) else { return false };
+    let Ok(procs) = std::fs::read_dir("/proc") else { return false };
+    procs.flatten().any(|e| {
+        e.metadata().is_ok_and(|m| m.uid() == me)
+            && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| is_agent_process(c.trim()))
+    })
+}
+
+/// The agent Haul started, kept for as long as Haul runs. `Some(None)`
+/// once starting one was tried without success.
+static AGENT: std::sync::Mutex<Option<Option<std::process::Child>>> = std::sync::Mutex::new(None);
+
+/// Start an installed authentication agent when the desktop runs none.
+/// True only when one was started just now, so a retry is worth it; tried
+/// once per run of Haul.
+fn start_agent(sink: Sink) -> bool {
+    let mut slot = AGENT.lock().unwrap_or_else(|p| p.into_inner());
+    if slot.is_some() {
+        return false;
+    }
+    *slot = Some(None);
+    if agent_running() {
+        return false;
+    }
+    let mut dirs: Vec<PathBuf> = ["/usr/lib", "/usr/libexec", "/usr/bin"].iter().map(PathBuf::from).collect();
+    // Debian keeps some under the multiarch directory.
+    if let Ok(entries) = std::fs::read_dir("/usr/lib") {
+        dirs.extend(entries.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().contains("-linux-gnu")));
+    }
+    for agent in AGENTS {
+        for path in dirs.iter().map(|d| d.join(agent)).filter(|p| p.is_file()) {
+            let Ok(mut child) =
+                Command::new(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+            else {
+                continue;
+            };
+            // Give it time to register with polkit; one that cannot exits.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if matches!(child.try_wait(), Ok(None)) {
+                sink(Event::Log(format!(
+                    "No password dialog was running on this desktop; started {}",
+                    path.display()
+                )));
+                *slot = Some(Some(child));
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn cmd_program_is(cmd: &Command, name: &str) -> bool {
@@ -302,7 +433,11 @@ fn session(start: bool, sink: Sink) -> Result<Option<std::sync::Arc<Session>>> {
     if !start || sh.scopes == 0 || sh.unsupported || !has("pkexec") {
         return Ok(None);
     }
-    match Session::start() {
+    let mut started = Session::start();
+    if matches!(&started, Err(SessionError::Denied(msg)) if msg.contains(NO_AGENT_HINT)) && start_agent(sink) {
+        started = Session::start();
+    }
+    match started {
         Ok(s) => {
             let s = std::sync::Arc::new(s);
             sh.session = Some(s.clone());
@@ -470,6 +605,28 @@ mod tests {
     #[test]
     fn ansi_is_stripped() {
         assert_eq!(strip_ansi("\x1b[1;32mhello\x1b[0m world"), "hello world");
+    }
+
+    #[test]
+    fn missing_agent_is_recognised() {
+        // pkexec's and Flatpak's real output on a desktop without an agent.
+        let pk = "Error creating textual authentication agent: Error opening current controlling terminal for the process (`/dev/tty'): No such device or address";
+        let f = Failed { code: 127, tail: vec![pk.into()] };
+        assert!(f.agent_missing(true));
+        assert!(auth_failure(127, pk).contains(NO_AGENT_HINT));
+        assert!(!Failed { code: 126, tail: vec!["Error executing command as another user: Request dismissed".into()] }
+            .agent_missing(true));
+        let fp = "Error: Failed to update org.freedesktop.Platform.Compat.i386: Flatpak system operation Deploy not allowed for user";
+        assert!(Failed { code: 1, tail: vec![fp.into()] }.agent_missing(false));
+        assert!(!Failed { code: 1, tail: vec!["error: No remote refs found".into()] }.agent_missing(false));
+    }
+
+    #[test]
+    fn agents_are_told_from_polkit_itself() {
+        assert!(is_agent_process("polkit-gnome-au"));
+        assert!(is_agent_process("cinnamon"));
+        assert!(!is_agent_process("polkitd"));
+        assert!(!is_agent_process("polkit-agent-he"));
     }
 
     #[test]
