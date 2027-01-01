@@ -147,7 +147,7 @@ fn build_home(app: &Rc<App>, home: haul_core::engine::Home) -> gtk::Widget {
     for (id, label, icon, _) in CATEGORIES {
         let b = gtk::Button::new();
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let img = gtk::Image::from_icon_name(icon);
+        let img = gtk::Image::from_icon_name(category_icon(id, icon));
         img.set_pixel_size(24);
         inner.append(&img);
         inner.append(&gtk::Label::new(Some(label)));

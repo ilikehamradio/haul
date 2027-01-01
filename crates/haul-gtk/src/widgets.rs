@@ -30,6 +30,26 @@ fn has_icon(name: &str) -> bool {
     gdk::Display::default().is_some_and(|d| gtk::IconTheme::for_display(&d).has_icon(name))
 }
 
+/// Icon for a category button. Adwaita dropped the full-colour
+/// `applications-*` icons (some live on in an optional legacy package, as
+/// small bitmaps), so use its symbolic ones, which also match each other.
+/// A theme without the symbolic icon gets the standard name.
+pub fn category_icon<'a>(id: &str, standard: &'a str) -> &'a str {
+    let symbolic = match id {
+        "internet" => "web-browser-symbolic",
+        "office" => "x-office-document-symbolic",
+        "graphics" => "applications-graphics-symbolic",
+        "multimedia" => "applications-multimedia-symbolic",
+        "games" => "applications-games-symbolic",
+        "development" => "utilities-terminal-symbolic",
+        "education" => "applications-science-symbolic",
+        "utilities" => "applications-utilities-symbolic",
+        "system" => "applications-system-symbolic",
+        _ => return standard,
+    };
+    if has_icon(symbolic) { symbolic } else { standard }
+}
+
 thread_local! {
     static TEXTURES: RefCell<HashMap<String, gdk::Texture>> = RefCell::new(HashMap::new());
 }

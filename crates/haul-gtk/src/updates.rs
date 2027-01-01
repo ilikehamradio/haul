@@ -156,7 +156,7 @@ impl Updates {
                 s.set_icon_name(Some("software-update-available-symbolic"));
                 s.set_title("Updates Have Not Been Checked Yet");
             } else {
-                s.set_icon_name(Some("emblem-ok-symbolic"));
+                s.set_icon_name(Some("object-select-symbolic"));
                 s.set_title("Your System Is up to Date");
                 s.set_description(Some(&format!("Last checked {}", relative_time(st.checked_at))));
             }

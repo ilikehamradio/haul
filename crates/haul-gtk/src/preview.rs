@@ -101,7 +101,7 @@ fn build(app: &Rc<App>, dialog: &adw::Dialog, tv: &adw::ToolbarView, holder: &gt
     let (icon, css) = match (&info.problem, info.plan) {
         (Some(_), _) => ("dialog-error-symbolic", "error"),
         (None, Plan::Downgrade | Plan::Conflict) => ("dialog-warning-symbolic", "warning"),
-        (None, Plan::Integrated | Plan::Reinstall) => ("emblem-ok-symbolic", "success"),
+        (None, Plan::Integrated | Plan::Reinstall) => ("object-select-symbolic", "success"),
         (None, _) => ("dialog-information-symbolic", "accent"),
     };
     let status = gtk::Box::new(gtk::Orientation::Horizontal, 12);
