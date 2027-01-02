@@ -1307,6 +1307,7 @@ dependencies = [
  "ksni",
  "log",
  "notify-rust",
+ "zbus 5.19.0",
 ]
 
 [[package]]

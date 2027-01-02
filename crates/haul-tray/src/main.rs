@@ -312,6 +312,33 @@ fn single_instance() -> Option<std::fs::File> {
     Some(f)
 }
 
+/// Exit when the session bus goes away, i.e. the desktop session has ended.
+///
+/// Without systemd each login runs its own bus, and the tray, started with
+/// setsid, outlives it. ksni does not notice that its connection is dead, so
+/// the tray would stay without an icon while its lock turns away the tray
+/// the next login starts. Exits right here rather than through the main
+/// loop, which may be busy with a long update check.
+fn exit_with_session_bus() {
+    std::thread::spawn(|| {
+        let conn = match zbus::blocking::Connection::session() {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("cannot watch the session bus: {e}");
+                return;
+            }
+        };
+        // Blocks until the connection is lost; nothing else is sent to it.
+        for msg in zbus::blocking::MessageIterator::from(conn) {
+            if msg.is_err() {
+                break;
+            }
+        }
+        log::info!("the session bus is gone; exiting");
+        std::process::exit(0);
+    });
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     haul_core::util::fix_working_dir();
@@ -339,6 +366,8 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    exit_with_session_bus();
 
     // Unix time this session's tray started: the saved status survives
     // reboots, so one check per session is due even when the last one is
